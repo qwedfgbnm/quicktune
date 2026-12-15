@@ -14,7 +14,9 @@ import java.util.Locale
 object Backup {
 
     const val MIME = "application/json"
-    const val FORMAT_VERSION = 1
+
+    /** v2（App 1.3 起）：透明度改成 0..255 的 alpha，并加入滑块颜色 / 底部留白 / 调节范围 */
+    const val FORMAT_VERSION = 2
 
     fun defaultFileName(): String {
         val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
@@ -26,11 +28,23 @@ object Backup {
             put("autoStart", Prefs.autoStart(context))
             put("autoHideOnRelease", Prefs.autoHideOnRelease(context))
             put("animationMode", Prefs.animMode(context))
+            // dimAlpha / cardAlpha 都是 0..255 的 alpha（v1.3 起）
             put("dimAlpha", Prefs.dimAlpha(context))
             put("cardColor", String.format(Locale.US, "#%06X", Prefs.cardColor(context) and 0xFFFFFF))
             put("cardAlpha", Prefs.cardAlpha(context))
             put("showPercent", Prefs.showPercent(context))
             put("showLabels", Prefs.showLabels(context))
+            val slider = Prefs.sliderColor(context)
+            put(
+                "sliderColor",
+                if (slider < 0) "" else String.format(Locale.US, "#%06X", slider and 0xFFFFFF)
+            )
+            put("bottomGapAuto", Prefs.bottomGapAuto(context))
+            put("bottomGapPx", Prefs.bottomGapPx(context))
+            put("brightnessMin", Prefs.brightnessMin(context))
+            put("brightnessMax", Prefs.brightnessMax(context))
+            put("volumeMin", Prefs.volumeMin(context))
+            put("volumeMax", DeviceControls.volumeRange(context)[1])
         }
         val lastValues = JSONObject().apply {
             put("brightness", Prefs.lastBrightness(context))
@@ -52,6 +66,10 @@ object Backup {
         return try {
             val root = JSONObject(text)
             val settings = root.optJSONObject("settings") ?: return false
+            // 老备份（v1）里透明度是 0..100 的百分比，要换算成 0..255 的 alpha
+            val legacyAlpha = root.optInt("backupVersion", 1) < 2
+            fun alphaValue(raw: Int): Int =
+                if (legacyAlpha) Math.round(raw.coerceIn(0, 100) * 255f / 100f) else raw.coerceIn(0, 255)
 
             if (settings.has("autoStart")) {
                 Prefs.setAutoStart(context, settings.optBoolean("autoStart", true))
@@ -63,7 +81,7 @@ object Backup {
                 if (mode in Prefs.ALL_ANIM_MODES) Prefs.setAnimMode(context, mode)
             }
             if (settings.has("dimAlpha")) {
-                Prefs.setDimAlpha(context, settings.optInt("dimAlpha", Prefs.DEFAULT_DIM_ALPHA))
+                Prefs.setDimAlpha(context, alphaValue(settings.optInt("dimAlpha", 70)))
             }
             settings.optString("cardColor", "").let { hex ->
                 if (hex.isNotEmpty()) {
@@ -72,13 +90,46 @@ object Backup {
                 }
             }
             if (settings.has("cardAlpha")) {
-                Prefs.setCardAlpha(context, settings.optInt("cardAlpha", Prefs.DEFAULT_CARD_ALPHA))
+                Prefs.setCardAlpha(context, alphaValue(settings.optInt("cardAlpha", 95)))
             }
             if (settings.has("showPercent")) {
                 Prefs.setShowPercent(context, settings.optBoolean("showPercent", true))
             }
             if (settings.has("showLabels")) {
                 Prefs.setShowLabels(context, settings.optBoolean("showLabels", false))
+            }
+            if (settings.has("sliderColor")) {
+                val hex = settings.optString("sliderColor", "")
+                if (hex.isEmpty()) {
+                    Prefs.setSliderAuto(context)
+                } else {
+                    runCatching { Color.parseColor(hex) }
+                        .onSuccess { Prefs.setSliderColor(context, it and 0xFFFFFF) }
+                }
+            }
+            if (settings.has("bottomGapAuto")) {
+                Prefs.setBottomGapAuto(context, settings.optBoolean("bottomGapAuto", true))
+            }
+            if (settings.has("bottomGapPx")) {
+                Prefs.setBottomGapPx(context, settings.optInt("bottomGapPx", 90))
+            }
+            if (settings.has("brightnessMin") || settings.has("brightnessMax")) {
+                val min = settings.optInt("brightnessMin", 0).coerceIn(0, DeviceControls.MAX_BRIGHTNESS)
+                val max = settings.optInt("brightnessMax", DeviceControls.MAX_BRIGHTNESS)
+                    .coerceIn(0, DeviceControls.MAX_BRIGHTNESS)
+                if (max > min) {
+                    Prefs.setBrightnessMin(context, min)
+                    Prefs.setBrightnessMax(context, max)
+                }
+            }
+            if (settings.has("volumeMin") || settings.has("volumeMax")) {
+                val systemMax = DeviceControls.maxVolume(context).coerceAtLeast(1)
+                val min = settings.optInt("volumeMin", 0).coerceIn(0, systemMax)
+                val max = settings.optInt("volumeMax", systemMax).coerceIn(0, systemMax)
+                if (max > min) {
+                    Prefs.setVolumeMin(context, min)
+                    Prefs.setVolumeMax(context, max)
+                }
             }
             true
         } catch (e: Exception) {

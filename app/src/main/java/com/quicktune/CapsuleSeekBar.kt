@@ -44,8 +44,15 @@ class CapsuleSeekBar(context: Context) : View(context) {
             invalidate()
         }
 
-    /** 图标在图钉没被填充覆盖时的颜色；被填充覆盖时自动转白以保证对比度 */
+    /** 图标在没被填充覆盖时的颜色 */
     var iconColor: Int = 0xE6FFFFFF.toInt()
+        set(value) {
+            field = value
+            invalidate()
+        }
+
+    /** 图标被填充覆盖时的颜色：默认白色，滑块本身是浅色时由调用方换成深色 */
+    var onFillIconColor: Int = Color.WHITE
         set(value) {
             field = value
             invalidate()
@@ -120,7 +127,7 @@ class CapsuleSeekBar(context: Context) : View(context) {
         // 左端图标
         icon?.let { d ->
             val covered = fillWidth >= iconInsetPx + iconSizePx
-            d.setTint(if (covered) Color.WHITE else iconColor)
+            d.setTint(if (covered) onFillIconColor else iconColor)
             val iconTop = (centerY - iconSizePx / 2f).toInt()
             d.setBounds(iconInsetPx, iconTop, iconInsetPx + iconSizePx, iconTop + iconSizePx)
             d.draw(canvas)

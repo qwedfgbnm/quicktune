@@ -209,22 +209,24 @@ class PanelService : Service() {
     private fun wirePanel(views: PanelViews) {
         val writable = DeviceControls.canWriteSystemSettings(this)
 
-        // 亮度滑块
+        // 亮度滑块：可调范围 = 设置里的 [min, max]（限制型），滑块刻度是"范围里的偏移量"
+        val bMin = DeviceControls.brightnessRange(this)[0]
+        val bMax = DeviceControls.brightnessRange(this)[1]
         views.brightnessBar.isEnabled = writable
         views.brightnessBar.alpha = if (writable) 1f else 0.4f
-        views.brightnessBar.maxProgress = DeviceControls.MAX_BRIGHTNESS
-        views.brightnessBar.progress = DeviceControls.brightness(this)
-            .coerceIn(0, DeviceControls.MAX_BRIGHTNESS)
+        views.brightnessBar.maxProgress = bMax - bMin
+        views.brightnessBar.progress = DeviceControls.brightness(this).coerceIn(bMin, bMax) - bMin
         views.brightnessPercent.text =
-            "${DeviceControls.brightnessPercent(views.brightnessBar.progress)}%"
+            "${DeviceControls.percent(views.brightnessBar.progress + bMin, bMin, bMax)}%"
         if (!writable) {
             views.brightnessHint.text = getString(R.string.hint_need_write_settings)
             views.brightnessHint.visibility = View.VISIBLE
         }
         views.brightnessBar.onProgressChanged = { progress ->
-            views.brightnessPercent.text = "${DeviceControls.brightnessPercent(progress)}%"
-            if (DeviceControls.setBrightness(this, progress)) {
-                Prefs.setLastBrightness(this, progress)
+            val value = (progress + bMin).coerceIn(bMin, bMax)
+            views.brightnessPercent.text = "${DeviceControls.percent(value, bMin, bMax)}%"
+            if (DeviceControls.setBrightness(this, value)) {
+                Prefs.setLastBrightness(this, value)
             }
         }
         views.brightnessBar.onStartTracking = {
@@ -239,15 +241,17 @@ class PanelService : Service() {
             scheduleAutoHide()
         }
 
-        // 音量滑块（只调媒体音量）
-        val maxVolume = DeviceControls.maxVolume(this).coerceAtLeast(1)
-        views.volumeBar.maxProgress = maxVolume
-        views.volumeBar.progress = DeviceControls.volume(this).coerceIn(0, maxVolume)
-        views.volumePercent.text = "${views.volumeBar.progress * 100 / maxVolume}%"
+        // 音量滑块（只调媒体音量）：范围同样来自设置（本机系统上限 150 档）
+        val vMin = DeviceControls.volumeRange(this)[0]
+        val vMax = DeviceControls.volumeRange(this)[1]
+        views.volumeBar.maxProgress = vMax - vMin
+        views.volumeBar.progress = DeviceControls.volume(this).coerceIn(vMin, vMax) - vMin
+        views.volumePercent.text = "${DeviceControls.percent(views.volumeBar.progress + vMin, vMin, vMax)}%"
         views.volumeBar.onProgressChanged = { progress ->
-            views.volumePercent.text = "${progress * 100 / maxVolume}%"
-            if (DeviceControls.setVolume(this, progress)) {
-                Prefs.setLastVolume(this, progress)
+            val value = (progress + vMin).coerceIn(vMin, vMax)
+            views.volumePercent.text = "${DeviceControls.percent(value, vMin, vMax)}%"
+            if (DeviceControls.setVolume(this, value)) {
+                Prefs.setLastVolume(this, value)
             }
         }
         views.volumeBar.onStartTracking = { }

@@ -1,10 +1,12 @@
 package com.quicktune
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 
@@ -22,7 +24,7 @@ class PanelViews(
     val volumeBar: CapsuleSeekBar,
     val volumeTitle: TextView,
     val volumePercent: TextView,
-    val settingsButton: TextView,
+    val settingsButton: ImageView,
     internal val bottomGapPx: Int,
     /** 面板底边离屏幕底边要保持的距离（像素），用来避让手势导航条 */
     val bottomGuardPx: Int,
@@ -39,16 +41,30 @@ object PanelLayout {
 
         // ---------- 外观参数 ----------
         val cardRgb = Prefs.cardColor(context) and 0xFFFFFF
-        val cardAlphaPct = Prefs.cardAlpha(context)
-        val cardArgb = ((cardAlphaPct * 255 / 100) shl 24) or cardRgb
+        // v1.3 起透明度直接用 alpha 0..255
+        val cardAlpha = Prefs.cardAlpha(context).coerceIn(0, 255)
+        val cardArgb = (cardAlpha shl 24) or cardRgb
         val lightBg = luminance(cardRgb) > 0.55f
 
         val mainText = if (lightBg) 0xFF14161C.toInt() else 0xFFFFFFFF.toInt()
         val dimText = if (lightBg) 0xB314161C.toInt() else 0xB3FFFFFF.toInt()
         val tipColor = if (lightBg) 0x9914161C.toInt() else 0x80FFFFFF.toInt()
-        val trackColor = if (lightBg) 0x3314161C else 0x33FFFFFF
         val iconColor = if (lightBg) 0xE614161C.toInt() else 0xE6FFFFFF.toInt()
-        val fillColor = if (lightBg) ACCENT_LIGHT else ACCENT_DARK
+        // 滑块颜色：用户自选了就用他的，否则按面板深浅自动挑
+        val customSlider = Prefs.sliderColor(context)
+        val fillColor = when {
+            customSlider >= 0 -> 0xFF000000.toInt() or (customSlider and 0xFFFFFF)
+            lightBg -> ACCENT_LIGHT
+            else -> ACCENT_DARK
+        }
+        // 未填充轨道 = 滑块颜色 22% 透明度（白面板配白滑块时也不会看不见）
+        val trackColor = (0x38 shl 24) or (fillColor and 0xFFFFFF)
+        // 填充盖住图标时，图标用与填充色对比的颜色（滑块是浅色时改深色）
+        val onFillColor = if (luminance(fillColor and 0xFFFFFF) > 0.6f) {
+            0xFF14161C.toInt()
+        } else {
+            0xFFFFFFFF.toInt()
+        }
         val hintColor = if (lightBg) 0xFF8A5200.toInt() else 0xFFF6C86B.toInt()
         val accentText = if (lightBg) 0xFF1565C0.toInt() else ACCENT_DARK
 
@@ -56,8 +72,7 @@ object PanelLayout {
         val showLabels = Prefs.showLabels(context)
 
         // ---------- 蒙层 ----------
-        val dimAlphaPct = Prefs.dimAlpha(context)
-        val dimArgb = (dimAlphaPct * 255 / 100) shl 24
+        val dimArgb = Prefs.dimAlpha(context).coerceIn(0, 255) shl 24
 
         val root = FrameLayout(context).apply {
             setBackgroundColor(dimArgb)
@@ -112,6 +127,7 @@ object PanelLayout {
             fillColor = fillColor,
             trackColor = trackColor,
             iconColor = iconColor,
+            onFillIconColor = onFillColor,
             contentDescription = context.getString(R.string.panel_brightness)
         )
         val brightnessHint = TextView(context).apply {
@@ -156,6 +172,7 @@ object PanelLayout {
             fillColor = fillColor,
             trackColor = trackColor,
             iconColor = iconColor,
+            onFillIconColor = onFillColor,
             contentDescription = context.getString(R.string.panel_volume)
         )
 
@@ -165,24 +182,21 @@ object PanelLayout {
             setTextColor(tipColor)
             textSize = 12f
         }
-        val settingsButton = TextView(context).apply {
-            text = context.getString(R.string.action_settings)
-            setTextColor(accentText)
-            textSize = 13f
+        // v1.3：设置入口改成齿轮图标（只留图标，不带文字），点击区 48dp
+        val settingsButton = ImageView(context).apply {
+            setImageResource(R.drawable.ic_settings)
+            imageTintList = ColorStateList.valueOf(accentText)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            contentDescription = context.getString(R.string.action_settings)
             isClickable = true
-            setPadding(dp(12), dp(8), 0, dp(8))
+            isFocusable = true
+            setPadding(dp(13), dp(13), dp(13), dp(13))
         }
         val footer = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(tip, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            addView(
-                settingsButton,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                )
-            )
+            addView(settingsButton, LinearLayout.LayoutParams(dp(48), dp(48)))
         }
 
         // 有文字标签时把两行标题显示出来，没有标签时百分比行会空 —— 所以按需添加
@@ -197,7 +211,9 @@ object PanelLayout {
         panel.addView(volumeBar, matchWidth())
         panel.addView(footer, matchWidth())
 
-        val bottomGap = dp(10)
+        // 手动留白时：这个值本身就是"面板底边到屏幕底边的最终距离"，不再叠加那 10dp 呼吸留白
+        val manualGap = !Prefs.bottomGapAuto(context)
+        val bottomGap = if (manualGap) 0 else dp(10)
         val guard = bottomGuard(context, dp(30))
         val panelParams = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
@@ -232,11 +248,13 @@ object PanelLayout {
         fillColor: Int,
         trackColor: Int,
         iconColor: Int,
+        onFillIconColor: Int,
         contentDescription: String,
     ): CapsuleSeekBar = CapsuleSeekBar(context).apply {
         this.fillColor = fillColor
         this.trackColor = trackColor
         this.iconColor = iconColor
+        this.onFillIconColor = onFillIconColor
         this.iconResId = iconResId
         this.contentDescription = contentDescription
     }
@@ -260,6 +278,8 @@ object PanelLayout {
      * 不设上限面板会悬在半空里，反而难看）。
      */
     private fun bottomGuard(context: Context, fallback: Int): Int {
+        // v1.3：手动模式下直接用用户填的 px（= 面板底边到屏幕底边的最终距离）
+        if (!Prefs.bottomGapAuto(context)) return Prefs.bottomGapPx(context)
         val res = context.resources
         val id = res.getIdentifier("navigation_bar_height", "dimen", "android")
         val navHeight = if (id > 0) {

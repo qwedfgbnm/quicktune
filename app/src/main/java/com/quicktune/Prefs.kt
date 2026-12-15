@@ -17,18 +17,39 @@ object Prefs {
     private const val KEY_LAST_VOLUME = "last_volume"
     private const val KEY_ANIM_MODE = "animation_mode"
     private const val KEY_DISCLAIMER_ACK = "disclaimer_ack"
-    private const val KEY_DIM_ALPHA = "dim_alpha"
-    private const val KEY_CARD_COLOR = "card_color"
-    private const val KEY_CARD_ALPHA = "card_alpha"
     private const val KEY_SHOW_PERCENT = "show_percent"
     private const val KEY_SHOW_LABELS = "show_labels"
+    private const val KEY_CARD_COLOR = "card_color"
 
-    /** 蒙层（整屏黑幕）默认透明度，0..100 */
-    const val DEFAULT_DIM_ALPHA = 70
+    /** v1.2 及更早：0..100 的百分比，只用于把老值换算成 0..255 的新值 */
+    private const val KEY_DIM_ALPHA_LEGACY = "dim_alpha"
+    private const val KEY_CARD_ALPHA_LEGACY = "card_alpha"
 
-    /** 面板卡片默认颜色（RGB，不含透明度）与默认透明度 */
+    /** v1.3 起：透明度直接用 alpha 0..255（越大越不透明） */
+    private const val KEY_DIM_ALPHA = "dim_alpha_255"
+    private const val KEY_CARD_ALPHA = "card_alpha_255"
+
+    /** 滑块颜色覆盖；[SLIDER_AUTO] 表示跟随面板深浅自动选色 */
+    private const val KEY_SLIDER_COLOR = "slider_color"
+    private const val KEY_BOTTOM_GAP_AUTO = "bottom_gap_auto"
+    private const val KEY_BOTTOM_GAP_PX = "bottom_gap_px"
+    private const val KEY_BRIGHT_MIN = "brightness_min"
+    private const val KEY_BRIGHT_MAX = "brightness_max"
+    private const val KEY_VOL_MIN = "volume_min"
+    private const val KEY_VOL_MAX = "volume_max"
+
+    /** 蒙层（整屏黑幕）默认 alpha 0..255（旧版 70% → 179） */
+    const val DEFAULT_DIM_ALPHA = 179
+
+    /** 面板卡片默认颜色（RGB，不含透明度）与默认 alpha（旧版 95% → 242） */
     const val DEFAULT_CARD_COLOR = 0x1B1B1F
-    const val DEFAULT_CARD_ALPHA = 95
+    const val DEFAULT_CARD_ALPHA = 242
+
+    /** 滑块颜色：-1 = 跟随面板自动 */
+    const val SLIDER_AUTO = -1
+
+    /** 面板底部留白（手动）允许的范围，单位 px */
+    const val MAX_BOTTOM_GAP_PX = 600
 
     /** 面板可选底色（都是 RGB，透明度单独用滑块调） */
     val CARD_COLORS = listOf(
@@ -97,12 +118,21 @@ object Prefs {
         sp(context).edit().putBoolean(KEY_DISCLAIMER_ACK, value).apply()
     }
 
-    /** 蒙层透明度 0..100（100 = 纯黑） */
-    fun dimAlpha(context: Context): Int =
-        sp(context).getInt(KEY_DIM_ALPHA, DEFAULT_DIM_ALPHA).coerceIn(0, 100)
+    /** 蒙层不透明度 alpha 0..255（255 = 纯黑，0 = 完全透明） */
+    fun dimAlpha(context: Context): Int {
+        val prefs = sp(context)
+        if (prefs.contains(KEY_DIM_ALPHA)) {
+            return prefs.getInt(KEY_DIM_ALPHA, DEFAULT_DIM_ALPHA).coerceIn(0, 255)
+        }
+        // 老版本存的是 0..100 的百分比，换算成 0..255（70% → 179）
+        val legacy = prefs.getInt(KEY_DIM_ALPHA_LEGACY, 70).coerceIn(0, 100)
+        val converted = Math.round(legacy * 255f / 100f)
+        prefs.edit().putInt(KEY_DIM_ALPHA, converted).apply()
+        return converted
+    }
 
     fun setDimAlpha(context: Context, value: Int) {
-        sp(context).edit().putInt(KEY_DIM_ALPHA, value.coerceIn(0, 100)).apply()
+        sp(context).edit().putInt(KEY_DIM_ALPHA, value.coerceIn(0, 255)).apply()
     }
 
     /** 面板卡片底色（RGB） */
@@ -113,12 +143,82 @@ object Prefs {
         sp(context).edit().putInt(KEY_CARD_COLOR, value).apply()
     }
 
-    /** 面板卡片透明度 0..100 */
-    fun cardAlpha(context: Context): Int =
-        sp(context).getInt(KEY_CARD_ALPHA, DEFAULT_CARD_ALPHA).coerceIn(0, 100)
+    /** 面板卡片不透明度 alpha 0..255（255 = 完全不透明） */
+    fun cardAlpha(context: Context): Int {
+        val prefs = sp(context)
+        if (prefs.contains(KEY_CARD_ALPHA)) {
+            return prefs.getInt(KEY_CARD_ALPHA, DEFAULT_CARD_ALPHA).coerceIn(0, 255)
+        }
+        // 老版本 0..100 百分比换算（95% → 242）
+        val legacy = prefs.getInt(KEY_CARD_ALPHA_LEGACY, 95).coerceIn(0, 100)
+        val converted = Math.round(legacy * 255f / 100f)
+        prefs.edit().putInt(KEY_CARD_ALPHA, converted).apply()
+        return converted
+    }
 
     fun setCardAlpha(context: Context, value: Int) {
-        sp(context).edit().putInt(KEY_CARD_ALPHA, value.coerceIn(0, 100)).apply()
+        sp(context).edit().putInt(KEY_CARD_ALPHA, value.coerceIn(0, 255)).apply()
+    }
+
+    /** 滑块填充色（RGB）；返回 [SLIDER_AUTO] 表示跟随面板自动选色 */
+    fun sliderColor(context: Context): Int = sp(context).getInt(KEY_SLIDER_COLOR, SLIDER_AUTO)
+
+    fun setSliderColor(context: Context, rgb: Int) {
+        sp(context).edit().putInt(KEY_SLIDER_COLOR, rgb and 0xFFFFFF).apply()
+    }
+
+    fun setSliderAuto(context: Context) {
+        sp(context).edit().putInt(KEY_SLIDER_COLOR, SLIDER_AUTO).apply()
+    }
+
+    /** 面板底部留白：true（默认）= 自动按系统导航栏高度算 */
+    fun bottomGapAuto(context: Context): Boolean = sp(context).getBoolean(KEY_BOTTOM_GAP_AUTO, true)
+
+    fun setBottomGapAuto(context: Context, value: Boolean) {
+        sp(context).edit().putBoolean(KEY_BOTTOM_GAP_AUTO, value).apply()
+    }
+
+    /** 面板底部留白（手动），单位 px：面板底边到屏幕底边的最终距离 */
+    fun bottomGapPx(context: Context): Int =
+        sp(context).getInt(KEY_BOTTOM_GAP_PX, 90).coerceIn(0, MAX_BOTTOM_GAP_PX)
+
+    fun setBottomGapPx(context: Context, value: Int) {
+        sp(context).edit().putInt(KEY_BOTTOM_GAP_PX, value.coerceIn(0, MAX_BOTTOM_GAP_PX)).apply()
+    }
+
+    // ---------- 调节范围（限制型：滑块端点就是这两个数） ----------
+
+    /** 亮度下限 0..255，默认 0 */
+    fun brightnessMin(context: Context): Int =
+        sp(context).getInt(KEY_BRIGHT_MIN, 0).coerceIn(0, DeviceControls.MAX_BRIGHTNESS)
+
+    fun setBrightnessMin(context: Context, value: Int) {
+        sp(context).edit()
+            .putInt(KEY_BRIGHT_MIN, value.coerceIn(0, DeviceControls.MAX_BRIGHTNESS)).apply()
+    }
+
+    /** 亮度上限 0..255，默认 255 */
+    fun brightnessMax(context: Context): Int =
+        sp(context).getInt(KEY_BRIGHT_MAX, DeviceControls.MAX_BRIGHTNESS)
+            .coerceIn(0, DeviceControls.MAX_BRIGHTNESS)
+
+    fun setBrightnessMax(context: Context, value: Int) {
+        sp(context).edit()
+            .putInt(KEY_BRIGHT_MAX, value.coerceIn(0, DeviceControls.MAX_BRIGHTNESS)).apply()
+    }
+
+    /** 音量下限，默认 0 */
+    fun volumeMin(context: Context): Int = sp(context).getInt(KEY_VOL_MIN, 0).coerceAtLeast(0)
+
+    fun setVolumeMin(context: Context, value: Int) {
+        sp(context).edit().putInt(KEY_VOL_MIN, value.coerceAtLeast(0)).apply()
+    }
+
+    /** 音量上限；-1 表示"没设过，用系统最大值" */
+    fun volumeMax(context: Context): Int = sp(context).getInt(KEY_VOL_MAX, -1)
+
+    fun setVolumeMax(context: Context, value: Int) {
+        sp(context).edit().putInt(KEY_VOL_MAX, value.coerceAtLeast(1)).apply()
     }
 
     /** 是否显示滑块右侧的百分比小字，默认显示 */

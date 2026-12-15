@@ -61,6 +61,40 @@ object DeviceControls {
     fun brightnessPercent(value: Int): Int =
         Math.round(value * 100f / MAX_BRIGHTNESS)
 
+    // ---------- 自定义范围（限制型） ----------
+
+    /**
+     * 亮度可调范围 [min, max]。用户在设置里改的范围如果自相矛盾（max <= min），
+     * 就退回系统默认 0..255，避免出现"滑块长度为 0"的死界面。
+     */
+    fun brightnessRange(context: Context): IntArray {
+        val min = Prefs.brightnessMin(context).coerceIn(0, MAX_BRIGHTNESS)
+        val max = Prefs.brightnessMax(context).coerceIn(0, MAX_BRIGHTNESS)
+        return if (max > min) intArrayOf(min, max) else intArrayOf(0, MAX_BRIGHTNESS)
+    }
+
+    /** 媒体音量可调范围 [min, max]，上限不会超过系统给的档位上限（本机 150） */
+    fun volumeRange(context: Context): IntArray {
+        val systemMax = maxVolume(context).coerceAtLeast(1)
+        val min = Prefs.volumeMin(context).coerceIn(0, systemMax)
+        val stored = Prefs.volumeMax(context)
+        val max = (if (stored < 0) systemMax else stored).coerceIn(0, systemMax)
+        return if (max > min) intArrayOf(min, max) else intArrayOf(0, systemMax)
+    }
+
+    /** 在 [min, max] 这个区间里，value 相当于百分之几 */
+    fun percent(value: Int, min: Int, max: Int): Int {
+        if (max <= min) return 0
+        return Math.round((value - min) * 100f / (max - min)).coerceIn(0, 100)
+    }
+
+    /** 区间里的百分比 → 具体数值 */
+    fun fromPercent(percent: Int, min: Int, max: Int): Int {
+        if (max <= min) return min
+        val p = percent.coerceIn(0, 100)
+        return (min + (max - min) * p / 100)
+    }
+
     // ---------- 媒体音量 ----------
 
     private fun audioManager(context: Context): AudioManager? =

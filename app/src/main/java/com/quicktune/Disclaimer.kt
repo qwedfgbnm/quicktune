@@ -5,7 +5,7 @@ package com.quicktune
  */
 object Disclaimer {
 
-    const val VERSION = "1.2"
+    const val VERSION = "1.3"
     const val GITHUB_URL = "https://github.com/qwedfgbnm/quicktune"
 
     val FULL: String = """

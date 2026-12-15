@@ -52,10 +52,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.core.content.ContextCompat
 import com.quicktune.ui.theme.QuickTuneTheme
 import kotlinx.coroutines.delay
@@ -141,6 +144,15 @@ private data class UiState(
     val cardAlpha: Int = Prefs.DEFAULT_CARD_ALPHA,
     val showPercent: Boolean = true,
     val showLabels: Boolean = false,
+    /** 滑块颜色，[Prefs.SLIDER_AUTO] = 跟随面板自动 */
+    val sliderColor: Int = Prefs.SLIDER_AUTO,
+    val bottomGapAuto: Boolean = true,
+    val bottomGapPx: Int = 90,
+    val brightnessMin: Int = 0,
+    val brightnessMax: Int = 255,
+    val volumeMin: Int = 0,
+    val volumeMax: Int = 150,
+    val volumeSystemMax: Int = 150,
 )
 
 private fun readState(context: Context): UiState {
@@ -165,6 +177,14 @@ private fun readState(context: Context): UiState {
         cardAlpha = Prefs.cardAlpha(context),
         showPercent = Prefs.showPercent(context),
         showLabels = Prefs.showLabels(context),
+        sliderColor = Prefs.sliderColor(context),
+        bottomGapAuto = Prefs.bottomGapAuto(context),
+        bottomGapPx = Prefs.bottomGapPx(context),
+        brightnessMin = Prefs.brightnessMin(context),
+        brightnessMax = Prefs.brightnessMax(context),
+        volumeMin = DeviceControls.volumeRange(context)[0],
+        volumeMax = DeviceControls.volumeRange(context)[1],
+        volumeSystemMax = DeviceControls.maxVolume(context).coerceAtLeast(1),
     )
 }
 
@@ -350,67 +370,114 @@ private fun SettingsScreen(
             ) {
                 Text("外观", fontWeight = FontWeight.SemiBold)
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("蒙层透明度", fontSize = 15.sp, modifier = Modifier.weight(1f))
-                    Text(
-                        text = "${state.dimAlpha}%",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Slider(
-                    value = state.dimAlpha.toFloat(),
-                    onValueChange = { v ->
-                        Prefs.setDimAlpha(context, v.roundToInt())
+                // v1.3：透明度改成 0..255 的 alpha，右侧数字按钮可精确输入
+                NumberFieldSlider(
+                    title = "蒙层不透明度（0–255）",
+                    value = state.dimAlpha,
+                    range = 0..255,
+                    note = "0 = 完全透明（等于没有遮罩），255 = 纯黑遮住整屏",
+                    onChange = { v ->
+                        Prefs.setDimAlpha(context, v)
                         state = readState(context)
-                    },
-                    valueRange = 0f..100f,
-                    modifier = Modifier.fillMaxWidth()
+                    }
                 )
 
                 Text("面板颜色", fontSize = 15.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Prefs.CARD_COLORS.forEach { color ->
-                        val selected = state.cardColor == color
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF000000.toInt() or color))
-                                .border(
-                                    width = if (selected) 3.dp else 1.dp,
-                                    color = if (selected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.outlineVariant
-                                    },
-                                    shape = CircleShape
-                                )
-                                .clickable {
-                                    Prefs.setCardColor(context, color)
-                                    state = readState(context)
-                                }
-                        )
+                ColorPalette(
+                    selected = state.cardColor,
+                    onPick = { color ->
+                        Prefs.setCardColor(context, color)
+                        state = readState(context)
+                    }
+                )
+                HexColorField(
+                    rgb = state.cardColor,
+                    onApply = { rgb ->
+                        Prefs.setCardColor(context, rgb)
+                        state = readState(context)
+                    }
+                )
+
+                NumberFieldSlider(
+                    title = "面板不透明度（0–255）",
+                    value = state.cardAlpha,
+                    range = 0..255,
+                    note = "0 = 面板看不见（只剩滑块），255 = 完全不透明",
+                    onChange = { v ->
+                        Prefs.setCardAlpha(context, v)
+                        state = readState(context)
+                    }
+                )
+
+                HorizontalDivider()
+
+                Text("滑块颜色", fontSize = 15.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = if (state.sliderColor < 0) {
+                            "当前：跟随面板（浅色面板自动用深蓝，深色面板用亮蓝）"
+                        } else {
+                            String.format("#%06X", state.sliderColor and 0xFFFFFF)
+                        },
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = {
+                            if (state.sliderColor < 0) {
+                                Prefs.setSliderColor(context, 0x4FC3F7)
+                            } else {
+                                Prefs.setSliderAuto(context)
+                            }
+                            state = readState(context)
+                        }
+                    ) {
+                        Text(if (state.sliderColor < 0) "改为自选" else "改回自动")
                     }
                 }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("面板透明度", fontSize = 15.sp, modifier = Modifier.weight(1f))
-                    Text(
-                        text = "${state.cardAlpha}%",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                if (state.sliderColor >= 0) {
+                    ColorPalette(
+                        selected = state.sliderColor and 0xFFFFFF,
+                        onPick = { color ->
+                            Prefs.setSliderColor(context, color)
+                            state = readState(context)
+                        }
+                    )
+                    HexColorField(
+                        rgb = state.sliderColor and 0xFFFFFF,
+                        onApply = { rgb ->
+                            Prefs.setSliderColor(context, rgb)
+                            state = readState(context)
+                        }
                     )
                 }
-                Slider(
-                    value = state.cardAlpha.toFloat(),
-                    onValueChange = { v ->
-                        Prefs.setCardAlpha(context, v.roundToInt())
+
+                HorizontalDivider()
+
+                ToggleRow(
+                    title = "手动设置底部留白",
+                    subtitle = "关着 = 自动：系统导航栏高度 + 10dp 余量（你这台约 120px）；" +
+                        "打开后下面的数值就是面板底边到屏幕底边的最终距离",
+                    checked = !state.bottomGapAuto,
+                    onCheckedChange = { manual ->
+                        Prefs.setBottomGapAuto(context, !manual)
                         state = readState(context)
-                    },
-                    valueRange = 0f..100f,
-                    modifier = Modifier.fillMaxWidth()
+                    }
                 )
+                if (!state.bottomGapAuto) {
+                    val density = context.resources.displayMetrics.density
+                    NumberFieldSlider(
+                        title = "底边距离（px）",
+                        value = state.bottomGapPx,
+                        range = 0..Prefs.MAX_BOTTOM_GAP_PX,
+                        note = "= ${"%.1f".format(state.bottomGapPx / density)} dp（你的导航栏高 60px，填 60 就正好停在小白条上沿）",
+                        onChange = { v ->
+                            Prefs.setBottomGapPx(context, v)
+                            state = readState(context)
+                        }
+                    )
+                }
 
                 HorizontalDivider()
 
@@ -430,6 +497,67 @@ private fun SettingsScreen(
                     checked = state.showLabels,
                     onCheckedChange = { checked ->
                         Prefs.setShowLabels(context, checked)
+                        state = readState(context)
+                    }
+                )
+            }
+        }
+
+        // ---- 调节范围（限制型） ----
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("调节范围（限制型）", fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = "滑块最左 / 最右就是你这里的两个数，超出范围的值写不进系统，" +
+                        "外链（quicktune://）也一样受限。注意：最小值大于 0 时会调不到最暗 / 完全静音。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "你这台机器的系统上限：亮度 0–255，媒体音量 0–${state.volumeSystemMax} 档（自动读取）",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                NumberFieldSlider(
+                    title = "亮度最小值",
+                    value = state.brightnessMin,
+                    range = 0..maxOf(0, state.brightnessMax - 1),
+                    onChange = { v ->
+                        Prefs.setBrightnessMin(context, v.coerceAtMost(state.brightnessMax - 1))
+                        state = readState(context)
+                    }
+                )
+                NumberFieldSlider(
+                    title = "亮度最大值",
+                    value = state.brightnessMax,
+                    range = (state.brightnessMin + 1).coerceAtMost(255)..255,
+                    onChange = { v ->
+                        Prefs.setBrightnessMax(context, v.coerceAtLeast(state.brightnessMin + 1))
+                        state = readState(context)
+                    }
+                )
+
+                HorizontalDivider()
+
+                NumberFieldSlider(
+                    title = "音量最小值",
+                    value = state.volumeMin,
+                    range = 0..maxOf(0, state.volumeMax - 1),
+                    onChange = { v ->
+                        Prefs.setVolumeMin(context, v.coerceAtMost(state.volumeMax - 1))
+                        state = readState(context)
+                    }
+                )
+                NumberFieldSlider(
+                    title = "音量最大值",
+                    value = state.volumeMax,
+                    range = (state.volumeMin + 1).coerceAtMost(state.volumeSystemMax)..state.volumeSystemMax,
+                    onChange = { v ->
+                        Prefs.setVolumeMax(context, v.coerceAtLeast(state.volumeMin + 1))
                         state = readState(context)
                     }
                 )
@@ -663,6 +791,161 @@ private fun PermissionRow(
             TextButton(onClick = onAction) { Text("去开启") }
         }
     }
+}
+
+/**
+ * 滑块 + 右侧"数字按钮"：点按钮会展开一个输入框，可以精确敲数值（越界自动夹回）。
+ * v1.3 的透明度 / 底部留白 / 亮度音量范围都用它。
+ */
+@Composable
+private fun NumberFieldSlider(
+    title: String,
+    value: Int,
+    range: IntRange,
+    onChange: (Int) -> Unit,
+    note: String? = null,
+) {
+    var editing by remember { mutableStateOf(false) }
+    var text by remember { mutableStateOf(value.toString()) }
+    val low = range.first
+    val high = if (range.last < low) low else range.last
+
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, fontSize = 15.sp, modifier = Modifier.weight(1f))
+            TextButton(
+                onClick = {
+                    text = value.coerceIn(low, high).toString()
+                    editing = !editing
+                }
+            ) {
+                Text("$value ✎", fontSize = 14.sp)
+            }
+        }
+        if (editing) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { input -> text = input.filter { it.isDigit() }.take(4) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = {
+                        text.toIntOrNull()?.let { typed ->
+                            onChange(typed.coerceIn(low, high))
+                        }
+                        editing = false
+                    }
+                ) { Text("确定") }
+                TextButton(onClick = { editing = false }) { Text("取消") }
+            }
+        }
+        Slider(
+            value = value.coerceIn(low, high).toFloat(),
+            onValueChange = { onChange(it.roundToInt().coerceIn(low, high)) },
+            valueRange = low.toFloat()..high.toFloat(),
+            enabled = high > low,
+            modifier = Modifier.fillMaxWidth()
+        )
+        if (note != null) {
+            Text(
+                text = note,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+/** 8 色色板 */
+@Composable
+private fun ColorPalette(selected: Int, onPick: (Int) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Prefs.CARD_COLORS.forEach { color ->
+            val isSelected = (selected and 0xFFFFFF) == color
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF000000.toInt() or color))
+                    .border(
+                        width = if (isSelected) 3.dp else 1.dp,
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant
+                        },
+                        shape = CircleShape
+                    )
+                    .clickable { onPick(color) }
+            )
+        }
+    }
+}
+
+/** 十六进制颜色输入（只支持 #RGB / #RRGGBB，不支持 8 位） */
+@Composable
+private fun HexColorField(rgb: Int, onApply: (Int) -> Unit) {
+    var text by remember { mutableStateOf(String.format("#%06X", rgb and 0xFFFFFF)) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    // 别处（点色板 / 恢复备份）把颜色改了，输入框跟着刷新
+    LaunchedEffect(rgb) {
+        text = String.format("#%06X", rgb and 0xFFFFFF)
+        error = null
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        OutlinedTextField(
+            value = text,
+            onValueChange = { input ->
+                text = input.take(7)
+                error = null
+            },
+            singleLine = true,
+            label = { Text("十六进制") },
+            isError = error != null,
+            modifier = Modifier.weight(1f)
+        )
+        TextButton(
+            onClick = {
+                val parsed = parseHexRgb(text)
+                if (parsed == null) {
+                    error = "只支持 #RGB 或 #RRGGBB（6 位，不支持 8 位）"
+                } else {
+                    onApply(parsed)
+                    text = String.format("#%06X", parsed)
+                    error = null
+                }
+            }
+        ) { Text("应用") }
+    }
+    if (error != null) {
+        Text(
+            text = error ?: "",
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.error
+        )
+    }
+}
+
+/** #RGB / #RRGGBB → RGB（失败返回 null） */
+private fun parseHexRgb(input: String): Int? {
+    var s = input.trim().removePrefix("#")
+    if (s.length == 3) {
+        s = s.map { "$it$it" }.joinToString("")
+    }
+    if (s.length != 6) return null
+    if (s.any { it !in '0'..'9' && it.lowercaseChar() !in 'a'..'f' }) return null
+    return s.toLong(16).toInt() and 0xFFFFFF
 }
 
 @Composable
