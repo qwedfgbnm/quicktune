@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_name">快捷调节</string>
+    <string name="settings_label">快捷调节 · 设置</string>
+    <string name="tile_label">快捷调节</string>
+
+    <!-- 面板 -->
+    <string name="panel_brightness">亮度</string>
+    <string name="panel_volume">媒体音量</string>
+    <string name="panel_tip">点空白处收起</string>
+    <string name="action_settings">设置</string>
+    <string name="hint_switched_manual">已从自动亮度切换为手动亮度</string>
+    <string name="hint_need_write_settings">需要「修改系统设置」权限才能调亮度，去设置里开启</string>
+
+    <!-- 常驻通知 -->
+    <string name="channel_name">快捷调节常驻服务</string>
+    <string name="channel_description">保持亮度与音量滑块可以随时弹出</string>
+    <string name="notification_title">快捷调节已就绪</string>
+    <string name="notification_text">点按这里可弹出亮度 / 音量滑块</string>
+    <string name="notification_need_permission_title">还差一个权限</string>
+    <string name="notification_need_permission_text">需要「显示在其他应用上层」权限才能弹出滑块，点这里去开启</string>
+
+    <!-- 设置页 -->
+    <string name="settings_intro">在屏幕下方弹出亮度 / 媒体音量滑块，点空白处收起。完全本地运行，不需要登录，不联网。</string>
+    <string name="settings_footer">桌面图标和下拉通知栏的「快捷调节」磁贴都能直接唤起滑块。所有数据只保存在这台手机上，卸载即清除。</string>
+</resources>
