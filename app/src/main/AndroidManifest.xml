@@ -43,8 +43,12 @@
         </activity>
 
         <!-- 设置页：从面板里的「设置」、常驻通知、权限提示进入 -->
+        <!-- excludeFromRecents：这个 App 不进最近任务列表。
+             否则最近任务里那张卡片对应的是"点一下立刻自我结束"的透明入口，
+             点它会让任务变空、系统直接退回桌面（v1.1 修复此问题）。 -->
         <activity
             android:name=".MainActivity"
+            android:excludeFromRecents="true"
             android:exported="false"
             android:label="@string/settings_label"
             android:theme="@style/Theme.MyApplication" />

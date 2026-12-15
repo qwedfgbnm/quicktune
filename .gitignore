@@ -9,8 +9,14 @@ captures/
 .externalNativeBuild/
 .cxx/
 
-# 本机配置
+# 本机配置 / 发布签名（绝对不能进仓库）
 local.properties
+keystore.properties
+*.jks
+*.keystore
+
+# 打包出来的安装包归档（只通过 GitHub Releases 发布）
+dist/
 *.iml
 .idea/
 

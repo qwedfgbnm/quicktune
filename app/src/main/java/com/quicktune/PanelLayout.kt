@@ -43,7 +43,8 @@ object PanelLayout {
         fun dp(value: Int): Int = (value * density).toInt()
 
         val root = FrameLayout(context).apply {
-            setBackgroundColor(0x99000000.toInt())
+            // 蒙层：铺满整屏（含状态栏/手势条区域），约 70% 黑
+            setBackgroundColor(0xB3000000.toInt())
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT

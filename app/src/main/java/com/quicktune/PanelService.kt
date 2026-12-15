@@ -18,6 +18,8 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.AccelerateInterpolator
+import android.view.animation.DecelerateInterpolator
 import android.widget.SeekBar
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -34,6 +36,9 @@ class PanelService : Service() {
         const val ACTION_SHOW = "com.quicktune.action.SHOW"
         const val ACTION_HIDE = "com.quicktune.action.HIDE"
         const val ACTION_IDLE = "com.quicktune.action.IDLE"
+
+        /** 标记：这次 SHOW 来自"外部入口"（通知栏通知 / 磁贴），需要顺手把设置页关掉 */
+        const val EXTRA_FROM_ENTRY = "from_entry"
 
         private const val TAG = "QuickTune"
         private const val CHANNEL_ID = "quicktune_resident"
@@ -68,6 +73,7 @@ class PanelService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val autoHideRunnable = Runnable { hidePanel() }
     private var panelViews: PanelViews? = null
+    private var hiding = false
 
     override fun onCreate() {
         super.onCreate()
@@ -80,7 +86,13 @@ class PanelService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.i(TAG, "onStartCommand action=${intent?.action}")
         when (intent?.action) {
-            ACTION_SHOW -> showPanel()
+            ACTION_SHOW -> {
+                // 来自通知 / 磁贴的入口：顺手让后台的设置页关掉，避免"点入口却看到设置页"
+                if (intent.getBooleanExtra(EXTRA_FROM_ENTRY, false)) {
+                    requestCloseSettings()
+                }
+                showPanel()
+            }
             ACTION_HIDE -> hidePanel()
             else -> Unit
         }
@@ -105,7 +117,19 @@ class PanelService : Service() {
             if (!Prefs.autoStart(this)) stopSelf()
             return
         }
-        if (panelViews != null) return
+        panelViews?.let { existing ->
+            // 正在播放收起动画时又点了入口：把动画掐掉、直接恢复显示
+            if (hiding) {
+                existing.root.animate().cancel()
+                existing.panel.animate().cancel()
+                existing.root.alpha = 1f
+                existing.panel.translationY = 0f
+                existing.panel.scaleX = 1f
+                existing.panel.scaleY = 1f
+                hiding = false
+            }
+            return
+        }
 
         val views = PanelLayout.create(this)
         wirePanel(views)
@@ -120,12 +144,20 @@ class PanelService : Service() {
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             type,
+            // FLAG_LAYOUT_NO_LIMITS：让蒙层铺满整屏，包括状态栏和手势导航条所在的区域
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                // 关键：不让窗口按系统栏 inset 缩边，否则蒙层只盖到中间（状态栏/手势条区域露白）
+                fitInsetsTypes = 0
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
         }
 
         views.root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
@@ -147,6 +179,7 @@ class PanelService : Service() {
                 PanelLayout.applyBottomMargin(views, (views.bottomGuardPx - bottomOffset).coerceAtLeast(0))
             }
             Log.i(TAG, "overlay added")
+            animateIn(views)
             // 排查机型差异用：面板底边离屏幕底边还有多少
             views.root.postDelayed({
                 val rootLoc = IntArray(2)
@@ -236,11 +269,19 @@ class PanelService : Service() {
 
         views.settingsButton.setOnClickListener {
             hidePanel()
+            // 正常打开设置页：清掉"入口时间戳"，别让 onResume 的兜底逻辑把它关掉
+            MainActivity.panelEntryAt = 0L
             startActivity(
                 Intent(this, MainActivity::class.java)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
         }
+    }
+
+    /** 让还留在后台的设置页自己关掉（入口唤起面板时调用） */
+    private fun requestCloseSettings() {
+        MainActivity.panelEntryAt = android.os.SystemClock.uptimeMillis()
+        sendBroadcast(Intent(MainActivity.ACTION_CLOSE_SETTINGS).setPackage(packageName))
     }
 
     private fun scheduleAutoHide() {
@@ -253,14 +294,124 @@ class PanelService : Service() {
     private fun hidePanel() {
         Log.i(TAG, "hidePanel called")
         handler.removeCallbacks(autoHideRunnable)
+        val views = panelViews
+        if (views == null) {
+            if (!Prefs.autoStart(this)) stopSelf()
+            return
+        }
+        if (hiding) return
+        hiding = true
+
+        when (effectiveAnimMode()) {
+            Prefs.ANIM_SLIDE -> {
+                views.panel.animate()
+                    .translationY((views.panel.height + 90).toFloat())
+                    .setDuration(180)
+                    .setInterpolator(AccelerateInterpolator())
+                    .start()
+                views.root.animate()
+                    .alpha(0f)
+                    .setDuration(180)
+                    .withEndAction { finishHide() }
+                    .start()
+            }
+
+            Prefs.ANIM_SCALE -> {
+                views.panel.animate()
+                    .scaleX(0.92f)
+                    .scaleY(0.92f)
+                    .setDuration(150)
+                    .setInterpolator(AccelerateInterpolator())
+                    .start()
+                views.root.animate()
+                    .alpha(0f)
+                    .setDuration(150)
+                    .withEndAction { finishHide() }
+                    .start()
+            }
+
+            Prefs.ANIM_FADE -> {
+                views.root.animate()
+                    .alpha(0f)
+                    .setDuration(140)
+                    .withEndAction { finishHide() }
+                    .start()
+            }
+
+            else -> finishHide()
+        }
+    }
+
+    private fun finishHide() {
+        hiding = false
         removeOverlay()
         // 用户把"常驻"关掉了的话，面板收起后服务就结束，不再占内存
         if (!Prefs.autoStart(this)) stopSelf()
     }
 
+    /**
+     * 系统里关了动画（无障碍 / 开发者选项）时统一降级为淡入淡出，
+     * 避免在"减弱动画"的设备上还蹦动画。
+     */
+    private fun effectiveAnimMode(): String {
+        val mode = Prefs.animMode(this)
+        if (mode == Prefs.ANIM_NONE) return mode
+        val scale = try {
+            Settings.Global.getFloat(
+                contentResolver,
+                Settings.Global.TRANSITION_ANIMATION_SCALE,
+                1f
+            )
+        } catch (e: Exception) {
+            1f
+        }
+        return if (scale == 0f) Prefs.ANIM_FADE else mode
+    }
+
+    /** 面板出现时的入场动画 */
+    private fun animateIn(views: PanelViews) {
+        when (effectiveAnimMode()) {
+            Prefs.ANIM_FADE -> {
+                views.root.alpha = 0f
+                views.root.animate().alpha(1f).setDuration(160).start()
+            }
+
+            Prefs.ANIM_SLIDE -> {
+                views.root.alpha = 0f
+                views.root.post {
+                    views.panel.translationY = (views.panel.height + 90).toFloat()
+                    views.panel.animate()
+                        .translationY(0f)
+                        .setDuration(230)
+                        .setInterpolator(DecelerateInterpolator())
+                        .start()
+                    views.root.animate().alpha(1f).setDuration(170).start()
+                }
+            }
+
+            Prefs.ANIM_SCALE -> {
+                views.root.alpha = 0f
+                views.root.post {
+                    views.panel.scaleX = 0.92f
+                    views.panel.scaleY = 0.92f
+                    views.panel.animate()
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(200)
+                        .setInterpolator(DecelerateInterpolator())
+                        .start()
+                    views.root.animate().alpha(1f).setDuration(170).start()
+                }
+            }
+
+            else -> Unit
+        }
+    }
+
     private fun removeOverlay() {
         val views = panelViews ?: return
         panelViews = null
+        hiding = false
         Log.i(TAG, "removeOverlay")
         try {
             windowManager.removeView(views.root)
@@ -290,13 +441,28 @@ class PanelService : Service() {
 
     private fun buildNotification(): Notification {
         val immutable = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        val showIntent = PendingIntent.getActivity(
-            this,
-            1,
-            Intent(this, PanelLauncherActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            immutable
-        )
+        // 点通知直接唤起常驻服务来弹面板，不经过任何 Activity。
+        // 之前走 PanelLauncherActivity（透明 + 立刻 finish），在"最近任务界面点通知"时
+        // 会把最近任务顶掉、直接退回桌面。
+        val showIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PendingIntent.getForegroundService(
+                this,
+                1,
+                Intent(this, PanelService::class.java)
+                    .setAction(ACTION_SHOW)
+                    .putExtra(EXTRA_FROM_ENTRY, true),
+                immutable
+            )
+        } else {
+            PendingIntent.getService(
+                this,
+                1,
+                Intent(this, PanelService::class.java)
+                    .setAction(ACTION_SHOW)
+                    .putExtra(EXTRA_FROM_ENTRY, true),
+                immutable
+            )
+        }
         val settingsIntent = PendingIntent.getActivity(
             this,
             2,

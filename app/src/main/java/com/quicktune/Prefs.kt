@@ -15,6 +15,17 @@ object Prefs {
     private const val KEY_AUTO_HIDE = "auto_hide_on_release"
     private const val KEY_LAST_BRIGHTNESS = "last_brightness"
     private const val KEY_LAST_VOLUME = "last_volume"
+    private const val KEY_ANIM_MODE = "animation_mode"
+    private const val KEY_DISCLAIMER_ACK = "disclaimer_ack"
+
+    /** 弹出/收起的过渡动画 */
+    const val ANIM_NONE = "none"
+    const val ANIM_FADE = "fade"
+    const val ANIM_SLIDE = "slide"
+    const val ANIM_SCALE = "scale"
+    const val ANIM_DEFAULT = ANIM_SLIDE
+
+    val ALL_ANIM_MODES = listOf(ANIM_NONE, ANIM_FADE, ANIM_SLIDE, ANIM_SCALE)
 
     private fun sp(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -45,5 +56,20 @@ object Prefs {
 
     fun setLastVolume(context: Context, value: Int) {
         sp(context).edit().putInt(KEY_LAST_VOLUME, value).apply()
+    }
+
+    /** 过渡动画模式 */
+    fun animMode(context: Context): String =
+        sp(context).getString(KEY_ANIM_MODE, ANIM_DEFAULT) ?: ANIM_DEFAULT
+
+    fun setAnimMode(context: Context, value: String) {
+        sp(context).edit().putString(KEY_ANIM_MODE, value).apply()
+    }
+
+    /** 首次运行是否已经看过免责声明 */
+    fun disclaimerAck(context: Context): Boolean = sp(context).getBoolean(KEY_DISCLAIMER_ACK, false)
+
+    fun setDisclaimerAck(context: Context, value: Boolean) {
+        sp(context).edit().putBoolean(KEY_DISCLAIMER_ACK, value).apply()
     }
 }

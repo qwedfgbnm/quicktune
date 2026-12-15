@@ -15,6 +15,10 @@
 > 因此：代码**未经人工逐行审阅**，可能存在设计取舍不合理、边界情况未覆盖、API 用法不够规范等问题。
 > 请自行评估后再决定是否长期使用或二次分发。
 
+📄 **完整免责声明见 [DISCLAIMER.md](DISCLAIMER.md)**（含系统风险警示、平台合规提示、商业行为切割），App 内「设置 → 免责声明」展示同一份内容。
+
+🚀 **下载安装包：[Releases](https://github.com/qwedfgbnm/quicktune/releases)**
+
 ## 功能（第一版）
 
 - **两个入口**
@@ -64,9 +68,34 @@ chmod +x ./setup_android_env.sh && ./setup_android_env.sh
 
 ./gradlew assembleDebug
 # 产物：app/build/outputs/apk/debug/app-debug.apk
+
+# 发布包（需要 keystore.properties，见下）
+./gradlew assembleRelease
 ```
 
 安装：`adb install -r app/build/outputs/apk/debug/app-debug.apk`
+
+> ⚠️ 本机（ARM64 proot 环境）用的 `aapt2` 是 ReVanced 的 ARM64 版，它没编译 `optimize` 子命令，
+> 所以 `gradle.properties` 里必须保留 `android.enableResourceOptimizations=false`，
+> 否则 release 打包会静默产出没有资源的空壳 APK。
+
+发布签名：`keystore.properties`（不进仓库）需包含 `storeFile / storePassword / keyAlias / keyPassword`。
+没有该文件时 `assembleRelease` 会自动退回调试签名。
+
+## 更新日志
+
+### v1.1（当前）
+- **免责声明**：仓库新增 `DISCLAIMER.md`，App 内「设置 → 免责声明」看全文，首次运行弹一次
+- **GitHub 链接**：设置页最底部增加项目主页入口
+- **蒙层铺满整屏**：新增 `FLAG_LAYOUT_NO_LIMITS`，背景连状态栏和手势条区域一起压暗（压暗程度 60% → 70%）
+- **新图标**：自绘自适应图标（深蓝黑底 + 白色滑轨 + 亮蓝滑块），含 Android 13 monochrome 主题图标
+- **过渡动画**：新增 4 种（无 / 淡入淡出 / 底部上滑 / 缩放淡入），可在设置里切换；系统关闭动画时自动降级
+- **修复**：设置页留在后台时点桌面图标，进去的是设置页而不是调节界面（现在会先关掉设置页再弹面板）
+- **修复**：从最近任务点本应用会退回桌面 —— 整个 App 不再进入最近任务列表（`excludeFromRecents`）
+- **签名**：改用自建 release keystore 签名，v1.0.0 与 v1.1.0 均以该签名发布（与早期调试签名版不能互相覆盖安装）
+
+### v1.0.0
+- 首个版本：桌面图标 + 通知栏磁贴两个入口、亮度/媒体音量悬浮滑块、避让手势导航条、点外部收起、松手自动收起、常驻后台 + 开机自恢复、本地持久化
 
 ## 第一版明确不做
 
