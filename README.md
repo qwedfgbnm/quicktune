@@ -84,7 +84,14 @@ chmod +x ./setup_android_env.sh && ./setup_android_env.sh
 
 ## 更新日志
 
-### v1.1（当前）
+### v1.2（当前）
+- **外观可调**：蒙层透明度 0–100%、面板底色（8 色色板）、面板透明度 0–100%；浅色底会自动把文字/图标切成深色
+- **滑块重做**：改成胶囊轨道 + 填充条 + 左端图标（太阳 / 喇叭），去掉「亮度 / 媒体音量」文字；百分比和文字标签各自可在设置里开关
+- **URL Scheme**：支持 `quicktune://panel`、`hide`、`toggle`、`settings`、`brightness?value=50`、`brightness?delta=10`、`volume?value=30`、`volume?delta=-10`
+- **备份与恢复**：设置里导出/导入 JSON，路径用系统文件选择器自己挑；只恢复设置项，不动当前亮度/音量
+- **修复磁贴**：v1.1.0 把磁贴改成服务 PendingIntent，系统不认（点了没反应），已回退到 Activity 方案
+
+### v1.1
 - **免责声明**：仓库新增 `DISCLAIMER.md`，App 内「设置 → 免责声明」看全文，首次运行弹一次
 - **GitHub 链接**：设置页最底部增加项目主页入口
 - **蒙层铺满整屏**：新增 `FLAG_LAYOUT_NO_LIMITS`，背景连状态栏和手势条区域一起压暗（压暗程度 60% → 70%）
@@ -96,6 +103,29 @@ chmod +x ./setup_android_env.sh && ./setup_android_env.sh
 
 ### v1.0.0
 - 首个版本：桌面图标 + 通知栏磁贴两个入口、亮度/媒体音量悬浮滑块、避让手势导航条、点外部收起、松手自动收起、常驻后台 + 开机自恢复、本地持久化
+
+## URL Scheme
+
+任何支持打开链接的地方（浏览器、快捷方式、自动化工具）都可以调用：
+
+| 链接 | 作用 |
+|---|---|
+| `quicktune://panel` | 弹出面板 |
+| `quicktune://hide` | 收起面板 |
+| `quicktune://toggle` | 有就收、没就弹 |
+| `quicktune://settings` | 打开设置页 |
+| `quicktune://brightness?value=50` | 亮度设为 50% |
+| `quicktune://brightness?delta=10` | 亮度 +10% |
+| `quicktune://volume?value=30` | 媒体音量设为 30% |
+| `quicktune://volume?delta=-10` | 媒体音量 -10% |
+
+其它动作一律忽略。
+
+## 备份与恢复
+
+设置页「备份与恢复」：导出成 JSON（用系统文件选择器自己挑目录和文件名），恢复时选同一个文件。
+只恢复设置项（自启动、松手收起、动画、蒙层透明度、面板颜色/透明度、百分比/文字标签开关），
+不会改动当前的亮度 / 音量。
 
 ## 第一版明确不做
 

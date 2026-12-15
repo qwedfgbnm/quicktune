@@ -42,6 +42,23 @@
             </intent-filter>
         </activity>
 
+        <!-- URL Scheme：quicktune://panel、quicktune://brightness?value=50 等（见 SchemeActivity） -->
+        <activity
+            android:name=".SchemeActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:theme="@style/Theme.QuickTune.Transparent">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data android:scheme="quicktune" />
+            </intent-filter>
+        </activity>
+
         <!-- 设置页：从面板里的「设置」、常驻通知、权限提示进入 -->
         <!-- excludeFromRecents：这个 App 不进最近任务列表。
              否则最近任务里那张卡片对应的是"点一下立刻自我结束"的透明入口，

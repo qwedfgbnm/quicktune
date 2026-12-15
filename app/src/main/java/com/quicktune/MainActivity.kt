@@ -46,9 +46,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
 import com.quicktune.ui.theme.QuickTuneTheme
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
 
@@ -125,6 +136,11 @@ private data class UiState(
     val autoHide: Boolean = true,
     val animMode: String = Prefs.ANIM_DEFAULT,
     val serviceRunning: Boolean = false,
+    val dimAlpha: Int = Prefs.DEFAULT_DIM_ALPHA,
+    val cardColor: Int = Prefs.DEFAULT_CARD_COLOR,
+    val cardAlpha: Int = Prefs.DEFAULT_CARD_ALPHA,
+    val showPercent: Boolean = true,
+    val showLabels: Boolean = false,
 )
 
 private fun readState(context: Context): UiState {
@@ -144,6 +160,11 @@ private fun readState(context: Context): UiState {
         autoHide = Prefs.autoHideOnRelease(context),
         animMode = Prefs.animMode(context),
         serviceRunning = PanelService.isRunning,
+        dimAlpha = Prefs.dimAlpha(context),
+        cardColor = Prefs.cardColor(context),
+        cardAlpha = Prefs.cardAlpha(context),
+        showPercent = Prefs.showPercent(context),
+        showLabels = Prefs.showLabels(context),
     )
 }
 
@@ -176,6 +197,44 @@ private fun SettingsScreen(
         ActivityResultContracts.RequestPermission()
     ) {
         state = readState(context)
+    }
+
+    // 导出备份：系统文件选择器里自己挑目录和文件名
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(Backup.MIME)
+    ) { uri ->
+        if (uri != null) {
+            val ok = runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(Backup.toJson(context).toByteArray())
+                    out.flush()
+                } ?: error("no stream")
+                true
+            }.getOrDefault(false)
+            Toast.makeText(
+                context,
+                if (ok) "备份已导出" else "导出失败，换个位置再试",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    // 恢复备份：选之前导出的 JSON
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val text = runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
+            }.getOrDefault("")
+            val ok = Backup.applyJson(context, text)
+            if (ok) state = readState(context)
+            Toast.makeText(
+                context,
+                if (ok) "已恢复设置" else "这个文件读不出来，可能不是本软件的备份",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
     // 免责声明做成整页（不用独立的 Dialog 窗口，个别 ROM 上 Dialog 会不显示）
@@ -283,6 +342,100 @@ private fun SettingsScreen(
             }
         }
 
+        // ---- 外观 ----
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("外观", fontWeight = FontWeight.SemiBold)
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("蒙层透明度", fontSize = 15.sp, modifier = Modifier.weight(1f))
+                    Text(
+                        text = "${state.dimAlpha}%",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Slider(
+                    value = state.dimAlpha.toFloat(),
+                    onValueChange = { v ->
+                        Prefs.setDimAlpha(context, v.roundToInt())
+                        state = readState(context)
+                    },
+                    valueRange = 0f..100f,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Text("面板颜色", fontSize = 15.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Prefs.CARD_COLORS.forEach { color ->
+                        val selected = state.cardColor == color
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF000000.toInt() or color))
+                                .border(
+                                    width = if (selected) 3.dp else 1.dp,
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant
+                                    },
+                                    shape = CircleShape
+                                )
+                                .clickable {
+                                    Prefs.setCardColor(context, color)
+                                    state = readState(context)
+                                }
+                        )
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("面板透明度", fontSize = 15.sp, modifier = Modifier.weight(1f))
+                    Text(
+                        text = "${state.cardAlpha}%",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Slider(
+                    value = state.cardAlpha.toFloat(),
+                    onValueChange = { v ->
+                        Prefs.setCardAlpha(context, v.roundToInt())
+                        state = readState(context)
+                    },
+                    valueRange = 0f..100f,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                HorizontalDivider()
+
+                ToggleRow(
+                    title = "显示百分比",
+                    subtitle = "滑块右侧的 0–100% 小字",
+                    checked = state.showPercent,
+                    onCheckedChange = { checked ->
+                        Prefs.setShowPercent(context, checked)
+                        state = readState(context)
+                    }
+                )
+                HorizontalDivider()
+                ToggleRow(
+                    title = "显示文字标签",
+                    subtitle = "亮度 / 媒体音量 两行文字（默认关闭，改用图标显示）",
+                    checked = state.showLabels,
+                    onCheckedChange = { checked ->
+                        Prefs.setShowLabels(context, checked)
+                        state = readState(context)
+                    }
+                )
+            }
+        }
+
         // ---- 过渡动画 ----
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(
@@ -321,6 +474,34 @@ private fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        // ---- 备份与恢复 ----
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("备份与恢复", fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = "导出成一个 JSON 文件，导出时可以自己挑目录和文件名；恢复时选中那个文件即可。" +
+                        "只恢复设置项，不会改动当前的亮度 / 音量。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedButton(onClick = { exportLauncher.launch(Backup.defaultFileName()) }) {
+                        Text("导出备份")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                        }
+                    ) {
+                        Text("从备份恢复")
                     }
                 }
             }

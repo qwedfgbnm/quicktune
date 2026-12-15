@@ -50,6 +50,11 @@ class PanelService : Service() {
         var isRunning: Boolean = false
             private set
 
+        /** 面板当前是否显示在屏幕上（给 quicktune://toggle 用） */
+        @Volatile
+        var isPanelVisible: Boolean = false
+            private set
+
         fun show(context: Context) = send(context, ACTION_SHOW)
 
         fun hide(context: Context) {
@@ -170,6 +175,7 @@ class PanelService : Service() {
         try {
             windowManager.addView(views.root, params)
             panelViews = views
+            isPanelVisible = true
             // 按"面板底边到屏幕底边的真实距离"来定位，避免系统让过一次、我们又加一次导致留白过大
             views.root.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
                 val loc = IntArray(2)
@@ -206,6 +212,7 @@ class PanelService : Service() {
         // 亮度滑块
         views.brightnessBar.isEnabled = writable
         views.brightnessBar.alpha = if (writable) 1f else 0.4f
+        views.brightnessBar.maxProgress = DeviceControls.MAX_BRIGHTNESS
         views.brightnessBar.progress = DeviceControls.brightness(this)
             .coerceIn(0, DeviceControls.MAX_BRIGHTNESS)
         views.brightnessPercent.text =
@@ -214,50 +221,39 @@ class PanelService : Service() {
             views.brightnessHint.text = getString(R.string.hint_need_write_settings)
             views.brightnessHint.visibility = View.VISIBLE
         }
-        views.brightnessBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (!fromUser) return
-                Log.i(TAG, "brightness progress=$progress fromUser")
-                views.brightnessPercent.text = "${DeviceControls.brightnessPercent(progress)}%"
-                if (DeviceControls.setBrightness(this@PanelService, progress)) {
-                    Prefs.setLastBrightness(this@PanelService, progress)
-                }
+        views.brightnessBar.onProgressChanged = { progress ->
+            views.brightnessPercent.text = "${DeviceControls.brightnessPercent(progress)}%"
+            if (DeviceControls.setBrightness(this, progress)) {
+                Prefs.setLastBrightness(this, progress)
             }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {
-                if (!DeviceControls.canWriteSystemSettings(this@PanelService)) return
+        }
+        views.brightnessBar.onStartTracking = {
+            if (DeviceControls.canWriteSystemSettings(this)) {
                 // 系统正开着"自动亮度"时，一拖动就切手动，并给一次提示
                 views.brightnessHint.text = getString(R.string.hint_switched_manual)
                 views.brightnessHint.visibility =
-                    if (DeviceControls.isAutoBrightness(this@PanelService)) View.VISIBLE else View.GONE
+                    if (DeviceControls.isAutoBrightness(this)) View.VISIBLE else View.GONE
             }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                scheduleAutoHide()
-            }
-        })
+        }
+        views.brightnessBar.onStopTracking = {
+            scheduleAutoHide()
+        }
 
         // 音量滑块（只调媒体音量）
         val maxVolume = DeviceControls.maxVolume(this).coerceAtLeast(1)
-        views.volumeBar.max = maxVolume
+        views.volumeBar.maxProgress = maxVolume
         views.volumeBar.progress = DeviceControls.volume(this).coerceIn(0, maxVolume)
         views.volumePercent.text = "${views.volumeBar.progress * 100 / maxVolume}%"
-        views.volumeBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (!fromUser) return
-                Log.i(TAG, "volume progress=$progress fromUser")
-                views.volumePercent.text = "${progress * 100 / maxVolume}%"
-                if (DeviceControls.setVolume(this@PanelService, progress)) {
-                    Prefs.setLastVolume(this@PanelService, progress)
-                }
+        views.volumeBar.onProgressChanged = { progress ->
+            views.volumePercent.text = "${progress * 100 / maxVolume}%"
+            if (DeviceControls.setVolume(this, progress)) {
+                Prefs.setLastVolume(this, progress)
             }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
-
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                scheduleAutoHide()
-            }
-        })
+        }
+        views.volumeBar.onStartTracking = { }
+        views.volumeBar.onStopTracking = {
+            scheduleAutoHide()
+        }
 
         // 点面板外面（蒙层）就退出
         views.root.setOnTouchListener { _, event ->
@@ -411,6 +407,7 @@ class PanelService : Service() {
     private fun removeOverlay() {
         val views = panelViews ?: return
         panelViews = null
+        isPanelVisible = false
         hiding = false
         Log.i(TAG, "removeOverlay")
         try {
