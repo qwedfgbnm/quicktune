@@ -38,6 +38,15 @@ object Prefs {
     private const val KEY_VOL_MIN = "volume_min"
     private const val KEY_VOL_MAX = "volume_max"
 
+    /** 滑块右侧数值显示：不显示 / 百分比 / 原始数值（v1.4 起三选一） */
+    private const val KEY_VALUE_MODE = "value_mode"
+
+    /** 是否画太阳 / 喇叭图标 */
+    private const val KEY_SHOW_ICONS = "show_icons"
+
+    /** 调音量时是否顺带把系统音量条显示出来 */
+    private const val KEY_SYSTEM_VOLUME_UI = "system_volume_ui"
+
     /** 蒙层（整屏黑幕）默认 alpha 0..255（旧版 70% → 179） */
     const val DEFAULT_DIM_ALPHA = 179
 
@@ -71,6 +80,14 @@ object Prefs {
     const val ANIM_DEFAULT = ANIM_SLIDE
 
     val ALL_ANIM_MODES = listOf(ANIM_NONE, ANIM_FADE, ANIM_SLIDE, ANIM_SCALE)
+
+    /** 滑块右侧显示什么：不显示 / 百分比 / 原始数值 */
+    const val VALUE_NONE = "none"
+    const val VALUE_PERCENT = "percent"
+    const val VALUE_NUMBER = "number"
+    const val VALUE_DEFAULT = VALUE_PERCENT
+
+    val ALL_VALUE_MODES = listOf(VALUE_NONE, VALUE_PERCENT, VALUE_NUMBER)
 
     private fun sp(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -221,11 +238,35 @@ object Prefs {
         sp(context).edit().putInt(KEY_VOL_MAX, value.coerceAtLeast(1)).apply()
     }
 
-    /** 是否显示滑块右侧的百分比小字，默认显示 */
-    fun showPercent(context: Context): Boolean = sp(context).getBoolean(KEY_SHOW_PERCENT, true)
+    /** 滑块右侧显示什么：不显示 / 百分比 / 原始数值（默认百分比） */
+    fun valueMode(context: Context): String {
+        val prefs = sp(context)
+        val stored = prefs.getString(KEY_VALUE_MODE, null)
+        if (stored != null && stored in ALL_VALUE_MODES) return stored
+        // 老版本只有一个"显示百分比"开关，换算成三选一
+        val legacy = prefs.getBoolean(KEY_SHOW_PERCENT, true)
+        val mode = if (legacy) VALUE_PERCENT else VALUE_NONE
+        prefs.edit().putString(KEY_VALUE_MODE, mode).apply()
+        return mode
+    }
 
-    fun setShowPercent(context: Context, value: Boolean) {
-        sp(context).edit().putBoolean(KEY_SHOW_PERCENT, value).apply()
+    fun setValueMode(context: Context, mode: String) {
+        sp(context).edit().putString(KEY_VALUE_MODE, mode).apply()
+    }
+
+    /** 是否显示滑块里的太阳 / 喇叭图标（默认显示） */
+    fun showIcons(context: Context): Boolean = sp(context).getBoolean(KEY_SHOW_ICONS, true)
+
+    fun setShowIcons(context: Context, value: Boolean) {
+        sp(context).edit().putBoolean(KEY_SHOW_ICONS, value).apply()
+    }
+
+    /** 调音量时是否顺便把系统音量条显示出来（默认关闭） */
+    fun showSystemVolumeUi(context: Context): Boolean =
+        sp(context).getBoolean(KEY_SYSTEM_VOLUME_UI, false)
+
+    fun setShowSystemVolumeUi(context: Context, value: Boolean) {
+        sp(context).edit().putBoolean(KEY_SYSTEM_VOLUME_UI, value).apply()
     }
 
     /** 是否显示"亮度 / 媒体音量"文字标签（默认不显示，改用图标） */

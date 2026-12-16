@@ -206,8 +206,16 @@ class PanelService : Service() {
         }
     }
 
+    /** 滑块右侧显示的文字：百分比 / 原始数值 / 空（不显示时其实用 INVISIBLE 占位） */
+    private fun formatValue(mode: String, raw: Int, min: Int, max: Int): String = when (mode) {
+        Prefs.VALUE_PERCENT -> "${DeviceControls.percent(raw, min, max)}%"
+        Prefs.VALUE_NUMBER -> raw.toString()
+        else -> ""
+    }
+
     private fun wirePanel(views: PanelViews) {
         val writable = DeviceControls.canWriteSystemSettings(this)
+        val valueMode = Prefs.valueMode(this)
 
         // 亮度滑块：可调范围 = 设置里的 [min, max]（限制型），滑块刻度是"范围里的偏移量"
         val bMin = DeviceControls.brightnessRange(this)[0]
@@ -217,14 +225,14 @@ class PanelService : Service() {
         views.brightnessBar.maxProgress = bMax - bMin
         views.brightnessBar.progress = DeviceControls.brightness(this).coerceIn(bMin, bMax) - bMin
         views.brightnessPercent.text =
-            "${DeviceControls.percent(views.brightnessBar.progress + bMin, bMin, bMax)}%"
+            formatValue(valueMode, views.brightnessBar.progress + bMin, bMin, bMax)
         if (!writable) {
             views.brightnessHint.text = getString(R.string.hint_need_write_settings)
             views.brightnessHint.visibility = View.VISIBLE
         }
         views.brightnessBar.onProgressChanged = { progress ->
             val value = (progress + bMin).coerceIn(bMin, bMax)
-            views.brightnessPercent.text = "${DeviceControls.percent(value, bMin, bMax)}%"
+            views.brightnessPercent.text = formatValue(valueMode, value, bMin, bMax)
             if (DeviceControls.setBrightness(this, value)) {
                 Prefs.setLastBrightness(this, value)
             }
@@ -234,7 +242,7 @@ class PanelService : Service() {
                 // 系统正开着"自动亮度"时，一拖动就切手动，并给一次提示
                 views.brightnessHint.text = getString(R.string.hint_switched_manual)
                 views.brightnessHint.visibility =
-                    if (DeviceControls.isAutoBrightness(this)) View.VISIBLE else View.GONE
+                    if (DeviceControls.isAutoBrightness(this)) View.VISIBLE else View.INVISIBLE
             }
         }
         views.brightnessBar.onStopTracking = {
@@ -246,13 +254,17 @@ class PanelService : Service() {
         val vMax = DeviceControls.volumeRange(this)[1]
         views.volumeBar.maxProgress = vMax - vMin
         views.volumeBar.progress = DeviceControls.volume(this).coerceIn(vMin, vMax) - vMin
-        views.volumePercent.text = "${DeviceControls.percent(views.volumeBar.progress + vMin, vMin, vMax)}%"
+        views.volumePercent.text =
+            formatValue(valueMode, views.volumeBar.progress + vMin, vMin, vMax)
+        val systemVolumeUi = Prefs.showSystemVolumeUi(this)
         views.volumeBar.onProgressChanged = { progress ->
             val value = (progress + vMin).coerceIn(vMin, vMax)
-            views.volumePercent.text = "${DeviceControls.percent(value, vMin, vMax)}%"
+            views.volumePercent.text = formatValue(valueMode, value, vMin, vMax)
             if (DeviceControls.setVolume(this, value)) {
                 Prefs.setLastVolume(this, value)
             }
+            // 设置里打开了"调音量时显示系统音量条"：顺手把系统那条刷出来
+            if (systemVolumeUi) DeviceControls.showVolumeUi(this)
         }
         views.volumeBar.onStartTracking = { }
         views.volumeBar.onStopTracking = {

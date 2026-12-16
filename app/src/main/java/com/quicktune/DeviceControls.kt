@@ -116,4 +116,22 @@ object DeviceControls {
             false
         }
     }
+
+    /**
+     * 让系统把音量条（按音量键时侧边弹出的那个）显示出来，但不改变音量。
+     * ADJUST_SAME 表示"方向不变"，配合 FLAG_SHOW_UI 只是把面板刷出来，约 1.5 秒后系统自己收起。
+     * 个别 ROM（包括部分 MIUI 版本）可能不响应，调用失败时静默忽略。
+     */
+    fun showVolumeUi(context: Context) {
+        val manager = audioManager(context) ?: return
+        try {
+            manager.adjustStreamVolume(
+                AudioManager.STREAM_MUSIC,
+                AudioManager.ADJUST_SAME,
+                AudioManager.FLAG_SHOW_UI
+            )
+        } catch (e: Exception) {
+            // 忽略
+        }
+    }
 }

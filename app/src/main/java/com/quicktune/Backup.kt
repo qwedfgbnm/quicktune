@@ -15,8 +15,11 @@ object Backup {
 
     const val MIME = "application/json"
 
-    /** v2（App 1.3 起）：透明度改成 0..255 的 alpha，并加入滑块颜色 / 底部留白 / 调节范围 */
-    const val FORMAT_VERSION = 2
+    /**
+     * v2（App 1.3 起）：透明度改成 0..255 的 alpha，并加入滑块颜色 / 底部留白 / 调节范围。
+     * v3（App 1.4 起）：数值显示改成三选一（valueMode），并加入图标开关、系统音量条开关。
+     */
+    const val FORMAT_VERSION = 3
 
     fun defaultFileName(): String {
         val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
@@ -32,8 +35,11 @@ object Backup {
             put("dimAlpha", Prefs.dimAlpha(context))
             put("cardColor", String.format(Locale.US, "#%06X", Prefs.cardColor(context) and 0xFFFFFF))
             put("cardAlpha", Prefs.cardAlpha(context))
-            put("showPercent", Prefs.showPercent(context))
+            put("valueMode", Prefs.valueMode(context))
+            put("showPercent", Prefs.valueMode(context) != Prefs.VALUE_NONE)
             put("showLabels", Prefs.showLabels(context))
+            put("showIcons", Prefs.showIcons(context))
+            put("showSystemVolumeUi", Prefs.showSystemVolumeUi(context))
             val slider = Prefs.sliderColor(context)
             put(
                 "sliderColor",
@@ -92,11 +98,28 @@ object Backup {
             if (settings.has("cardAlpha")) {
                 Prefs.setCardAlpha(context, alphaValue(settings.optInt("cardAlpha", 95)))
             }
-            if (settings.has("showPercent")) {
-                Prefs.setShowPercent(context, settings.optBoolean("showPercent", true))
+            // v3 存 valueMode；v1/v2 只有 showPercent 这个布尔值
+            val storedMode = settings.optString("valueMode", "")
+            if (storedMode.isNotEmpty() && storedMode in Prefs.ALL_VALUE_MODES) {
+                Prefs.setValueMode(context, storedMode)
+            } else if (settings.has("showPercent")) {
+                Prefs.setValueMode(
+                    context,
+                    if (settings.optBoolean("showPercent", true)) {
+                        Prefs.VALUE_PERCENT
+                    } else {
+                        Prefs.VALUE_NONE
+                    }
+                )
             }
             if (settings.has("showLabels")) {
                 Prefs.setShowLabels(context, settings.optBoolean("showLabels", false))
+            }
+            if (settings.has("showIcons")) {
+                Prefs.setShowIcons(context, settings.optBoolean("showIcons", true))
+            }
+            if (settings.has("showSystemVolumeUi")) {
+                Prefs.setShowSystemVolumeUi(context, settings.optBoolean("showSystemVolumeUi", false))
             }
             if (settings.has("sliderColor")) {
                 val hex = settings.optString("sliderColor", "")

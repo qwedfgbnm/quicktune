@@ -142,8 +142,11 @@ private data class UiState(
     val dimAlpha: Int = Prefs.DEFAULT_DIM_ALPHA,
     val cardColor: Int = Prefs.DEFAULT_CARD_COLOR,
     val cardAlpha: Int = Prefs.DEFAULT_CARD_ALPHA,
-    val showPercent: Boolean = true,
+    /** 滑块右侧显示：不显示 / 百分比 / 原始数值 */
+    val valueMode: String = Prefs.VALUE_DEFAULT,
     val showLabels: Boolean = false,
+    val showIcons: Boolean = true,
+    val showSystemVolumeUi: Boolean = false,
     /** 滑块颜色，[Prefs.SLIDER_AUTO] = 跟随面板自动 */
     val sliderColor: Int = Prefs.SLIDER_AUTO,
     val bottomGapAuto: Boolean = true,
@@ -175,8 +178,10 @@ private fun readState(context: Context): UiState {
         dimAlpha = Prefs.dimAlpha(context),
         cardColor = Prefs.cardColor(context),
         cardAlpha = Prefs.cardAlpha(context),
-        showPercent = Prefs.showPercent(context),
+        valueMode = Prefs.valueMode(context),
         showLabels = Prefs.showLabels(context),
+        showIcons = Prefs.showIcons(context),
+        showSystemVolumeUi = Prefs.showSystemVolumeUi(context),
         sliderColor = Prefs.sliderColor(context),
         bottomGapAuto = Prefs.bottomGapAuto(context),
         bottomGapPx = Prefs.bottomGapPx(context),
@@ -187,6 +192,13 @@ private fun readState(context: Context): UiState {
         volumeSystemMax = DeviceControls.maxVolume(context).coerceAtLeast(1),
     )
 }
+
+/** 数值显示三选一：内部值 + 显示名 + 说明 */
+private val VALUE_OPTIONS = listOf(
+    Triple(Prefs.VALUE_NONE, "不显示", "滑块右侧什么都不显示"),
+    Triple(Prefs.VALUE_PERCENT, "显示百分比（默认）", "按设置里的范围内换算，例如 0–100%"),
+    Triple(Prefs.VALUE_NUMBER, "显示数值", "直接显示原始数值：亮度 0–255、媒体音量 0–150 档，不带 %"),
+)
 
 /** 动画选项：内部值 + 显示名 + 说明 */
 private val ANIM_OPTIONS = listOf(
@@ -481,15 +493,36 @@ private fun SettingsScreen(
 
                 HorizontalDivider()
 
-                ToggleRow(
-                    title = "显示百分比",
-                    subtitle = "滑块右侧的 0–100% 小字",
-                    checked = state.showPercent,
-                    onCheckedChange = { checked ->
-                        Prefs.setShowPercent(context, checked)
-                        state = readState(context)
+                // v1.4：数值显示三选一（不显示 / 百分比 / 原始数值）
+                Text("数值显示", fontSize = 15.sp)
+                VALUE_OPTIONS.forEach { (mode, label, desc) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                Prefs.setValueMode(context, mode)
+                                state = readState(context)
+                            }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = state.valueMode == mode,
+                            onClick = {
+                                Prefs.setValueMode(context, mode)
+                                state = readState(context)
+                            }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(label, fontSize = 15.sp)
+                            Text(
+                                text = desc,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
-                )
+                }
                 HorizontalDivider()
                 ToggleRow(
                     title = "显示文字标签",
@@ -497,6 +530,26 @@ private fun SettingsScreen(
                     checked = state.showLabels,
                     onCheckedChange = { checked ->
                         Prefs.setShowLabels(context, checked)
+                        state = readState(context)
+                    }
+                )
+                HorizontalDivider()
+                ToggleRow(
+                    title = "显示滑块图标",
+                    subtitle = "滑块左端的太阳 / 喇叭图标；关掉后轨道里不再保留图标位置",
+                    checked = state.showIcons,
+                    onCheckedChange = { checked ->
+                        Prefs.setShowIcons(context, checked)
+                        state = readState(context)
+                    }
+                )
+                HorizontalDivider()
+                ToggleRow(
+                    title = "调音量时显示系统音量条",
+                    subtitle = "拖动音量滑块时，把系统那个从侧边弹出的音量条一起显示出来（个别系统可能不响应）",
+                    checked = state.showSystemVolumeUi,
+                    onCheckedChange = { checked ->
+                        Prefs.setShowSystemVolumeUi(context, checked)
                         state = readState(context)
                     }
                 )

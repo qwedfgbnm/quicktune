@@ -18,8 +18,13 @@ import android.util.Log
  *  - quicktune://brightness?delta=10         亮度 +10%
  *  - quicktune://volume?value=30             媒体音量设为"自定义范围"的 30%
  *  - quicktune://volume?delta=-10            媒体音量 -10%
- * （百分比是在设置里的 [最小, 最大] 区间内换算的，越不过上下限）
+ *  - quicktune://brightness?level=120         亮度直接设为 120（原始值 0-255）
+ *  - quicktune://brightness?levelDelta=-20    亮度原始值 -20
+ *  - quicktune://volume?level=90              媒体音量直接设为 90 档（0-150）
+ *  - quicktune://volume?levelDelta=10         音量 +10 档
  *
+ * 规则：百分比在设置里的 [最小, 最大] 区间内换算；level / levelDelta 是原始数值，
+ * 但同样会被夹进 [最小, 最大]，越不过用户设的上下限；level 与 value 同时出现时 level 优先。
  * 其它一律忽略，不做任何危险操作。
  */
 class SchemeActivity : Activity() {
@@ -36,6 +41,9 @@ class SchemeActivity : Activity() {
         val action = (uri.host ?: uri.path?.trim('/'))?.lowercase() ?: return
         val value = uri.getQueryParameter("value")?.toIntOrNull()
         val delta = uri.getQueryParameter("delta")?.toIntOrNull()
+        // v1.4 新增：直接用原始数值控制（亮度 0-255 / 音量 0-150 档）
+        val level = uri.getQueryParameter("level")?.toIntOrNull()
+        val levelDelta = uri.getQueryParameter("levelDelta")?.toIntOrNull()
 
         when (action) {
             "panel" -> PanelService.show(this)
@@ -45,40 +53,54 @@ class SchemeActivity : Activity() {
                 Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
 
-            "brightness" -> adjustBrightness(value, delta)
-            "volume" -> adjustVolume(value, delta)
+            "brightness" -> adjustBrightness(value, delta, level, levelDelta)
+            "volume" -> adjustVolume(value, delta, level, levelDelta)
             else -> Log.i("QuickTune", "unknown scheme action: $action")
         }
     }
 
-    private fun adjustBrightness(value: Int?, delta: Int?) {
+    private fun adjustBrightness(value: Int?, delta: Int?, level: Int?, levelDelta: Int?) {
         val range = DeviceControls.brightnessRange(this)
         val min = range[0]
         val max = range[1]
-        val currentPct = DeviceControls.percent(DeviceControls.brightness(this), min, max)
-        val targetPct = when {
-            value != null -> value.coerceIn(0, 100)
-            delta != null -> (currentPct + delta).coerceIn(0, 100)
-            else -> return
-        }
-        // 百分比是在"自定义范围"里换算的，所以外链也越不过用户设的上下限
-        val target = DeviceControls.fromPercent(targetPct, min, max)
+        val current = DeviceControls.brightness(this)
+        // level / levelDelta 是原始数值，优先级高于百分比的 value / delta
+        val target = when {
+            level != null -> level
+            levelDelta != null -> current + levelDelta
+            else -> {
+                val currentPct = DeviceControls.percent(current, min, max)
+                val targetPct = when {
+                    value != null -> value.coerceIn(0, 100)
+                    delta != null -> (currentPct + delta).coerceIn(0, 100)
+                    else -> return
+                }
+                DeviceControls.fromPercent(targetPct, min, max)
+            }
+        }.coerceIn(min, max)
         if (DeviceControls.setBrightness(this, target)) {
             Prefs.setLastBrightness(this, target)
         }
     }
 
-    private fun adjustVolume(value: Int?, delta: Int?) {
+    private fun adjustVolume(value: Int?, delta: Int?, level: Int?, levelDelta: Int?) {
         val range = DeviceControls.volumeRange(this)
         val min = range[0]
         val max = range[1]
-        val currentPct = DeviceControls.percent(DeviceControls.volume(this), min, max)
-        val targetPct = when {
-            value != null -> value.coerceIn(0, 100)
-            delta != null -> (currentPct + delta).coerceIn(0, 100)
-            else -> return
-        }
-        val target = DeviceControls.fromPercent(targetPct, min, max)
+        val current = DeviceControls.volume(this)
+        val target = when {
+            level != null -> level
+            levelDelta != null -> current + levelDelta
+            else -> {
+                val currentPct = DeviceControls.percent(current, min, max)
+                val targetPct = when {
+                    value != null -> value.coerceIn(0, 100)
+                    delta != null -> (currentPct + delta).coerceIn(0, 100)
+                    else -> return
+                }
+                DeviceControls.fromPercent(targetPct, min, max)
+            }
+        }.coerceIn(min, max)
         if (DeviceControls.setVolume(this, target)) {
             Prefs.setLastVolume(this, target)
         }

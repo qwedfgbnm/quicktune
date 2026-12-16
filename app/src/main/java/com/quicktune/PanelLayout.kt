@@ -68,8 +68,11 @@ object PanelLayout {
         val hintColor = if (lightBg) 0xFF8A5200.toInt() else 0xFFF6C86B.toInt()
         val accentText = if (lightBg) 0xFF1565C0.toInt() else ACCENT_DARK
 
-        val showPercent = Prefs.showPercent(context)
+        // v1.4：数值显示三选一（不显示 / 百分比 / 原始数值），文字标签与图标各自独立
+        val valueMode = Prefs.valueMode(context)
+        val showValue = valueMode != Prefs.VALUE_NONE
         val showLabels = Prefs.showLabels(context)
+        val showIcons = Prefs.showIcons(context)
 
         // ---------- 蒙层 ----------
         val dimArgb = Prefs.dimAlpha(context).coerceIn(0, 255) shl 24
@@ -98,13 +101,14 @@ object PanelLayout {
             text = context.getString(R.string.panel_brightness)
             setTextColor(mainText)
             textSize = 15f
-            visibility = if (showLabels) View.VISIBLE else View.GONE
+            // 关掉文字标签时用 INVISIBLE 保留行高，滑块位置才不会跟着文字开关跑来跑去
+            visibility = if (showLabels) View.VISIBLE else View.INVISIBLE
         }
         val brightnessPercent = TextView(context).apply {
             text = "0%"
             setTextColor(dimText)
             textSize = 14f
-            visibility = if (showPercent) View.VISIBLE else View.GONE
+            visibility = if (showValue) View.VISIBLE else View.INVISIBLE
         }
         val brightnessRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -123,7 +127,8 @@ object PanelLayout {
         }
         val brightnessBar = buildCapsuleBar(
             context = context,
-            iconResId = R.drawable.ic_sun,
+            // 关掉图标后传 0：滑块里不留图标位置，填充条从最左端铺起
+            iconResId = if (showIcons) R.drawable.ic_sun else 0,
             fillColor = fillColor,
             trackColor = trackColor,
             iconColor = iconColor,
@@ -134,7 +139,8 @@ object PanelLayout {
             text = context.getString(R.string.hint_switched_manual)
             setTextColor(hintColor)
             textSize = 12f
-            visibility = View.GONE
+            // 同样用 INVISIBLE 预留高度：这句提示出现/消失时也不能让面板跳动
+            visibility = View.INVISIBLE
             setPadding(0, dp(2), 0, dp(4))
         }
 
@@ -143,13 +149,13 @@ object PanelLayout {
             text = context.getString(R.string.panel_volume)
             setTextColor(mainText)
             textSize = 15f
-            visibility = if (showLabels) View.VISIBLE else View.GONE
+            visibility = if (showLabels) View.VISIBLE else View.INVISIBLE
         }
         val volumePercent = TextView(context).apply {
             text = "0%"
             setTextColor(dimText)
             textSize = 14f
-            visibility = if (showPercent) View.VISIBLE else View.GONE
+            visibility = if (showValue) View.VISIBLE else View.INVISIBLE
         }
         val volumeRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -168,7 +174,7 @@ object PanelLayout {
         }
         val volumeBar = buildCapsuleBar(
             context = context,
-            iconResId = R.drawable.ic_speaker,
+            iconResId = if (showIcons) R.drawable.ic_speaker else 0,
             fillColor = fillColor,
             trackColor = trackColor,
             iconColor = iconColor,
@@ -199,15 +205,12 @@ object PanelLayout {
             addView(settingsButton, LinearLayout.LayoutParams(dp(48), dp(48)))
         }
 
-        // 有文字标签时把两行标题显示出来，没有标签时百分比行会空 —— 所以按需添加
-        if (showLabels || showPercent) {
-            panel.addView(brightnessRow, matchWidth())
-        }
+        // v1.4：两行标题行永远都在（内容用 INVISIBLE 隐藏，占位不变），
+        // 这样文字开/关、亮度和音量的滑块位置在屏幕上永远固定，不会上下跳
+        panel.addView(brightnessRow, matchWidth())
         panel.addView(brightnessBar, matchWidth())
         panel.addView(brightnessHint, matchWidth())
-        if (showLabels || showPercent) {
-            panel.addView(volumeRow, matchWidth())
-        }
+        panel.addView(volumeRow, matchWidth())
         panel.addView(volumeBar, matchWidth())
         panel.addView(footer, matchWidth())
 
