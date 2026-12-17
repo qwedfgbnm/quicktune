@@ -344,12 +344,39 @@ class PanelService : Service() {
         views.brightnessBar.isEnabled = writable
         views.brightnessBar.alpha = if (writable) 1f else 0.4f
         views.brightnessBar.maxProgress = (bMax - bMin).coerceAtLeast(1)
+
+        // v1.8：亮度写入节流（Settings.System.putInt 走 ContentProvider，很慢；手一快就卡）
+        // UI 立刻跟手，写系统每 ~50ms 最多一次，松手强制补写最后值
+        var pendingBrightness: Int? = null
+        var lastBrightnessWriteAt = 0L
+        var brightnessFlushScheduled = false
+        val flushBrightness = Runnable {
+            val v = pendingBrightness ?: return@Runnable
+            pendingBrightness = null
+            lastBrightnessWriteAt = android.os.SystemClock.uptimeMillis()
+            if (DeviceControls.setBrightness(this@PanelService, v)) {
+                Prefs.setLastBrightness(this@PanelService, v)
+            }
+        }
+        fun writeBrightnessThrottled(v: Int) {
+            pendingBrightness = v
+            if (brightnessFlushScheduled) return
+            val elapsed = android.os.SystemClock.uptimeMillis() - lastBrightnessWriteAt
+            if (elapsed >= 50) {
+                flushBrightness.run()
+            } else {
+                brightnessFlushScheduled = true
+                handler.postDelayed({ brightnessFlushScheduled = false; flushBrightness.run() }, 50 - elapsed)
+            }
+        }
+        fun flushBrightnessNow() {
+            if (pendingBrightness != null) flushBrightness.run()
+        }
+
         views.brightnessBar.onProgressChanged = { progress ->
             val value = (progress + bMin).coerceIn(bMin, bMax)
             views.brightnessBar.valueText = brightnessValueText(value)
-            if (DeviceControls.setBrightness(this, value)) {
-                Prefs.setLastBrightness(this, value)
-            }
+            writeBrightnessThrottled(value)
         }
         views.brightnessBar.onStartTracking = {
             draggingBrightness = true
@@ -365,6 +392,7 @@ class PanelService : Service() {
         }
         views.brightnessBar.onStopTracking = {
             draggingBrightness = false
+            flushBrightnessNow()
             syncBrightness()
             scheduleAutoHide()
         }
@@ -384,15 +412,59 @@ class PanelService : Service() {
         val systemVolumeUi = Prefs.showSystemVolumeUi(this)
         var streamIndex = 0
 
+        // v1.8：音量写入节流（setStreamVolume 是 IPC；拖动时每帧都调会卡）
+        var pendingVolume: Int? = null
+        var pendingVolumeStream = 0
+        var lastVolumeWriteAt = 0L
+        var volumeFlushScheduled = false
+        val flushVolume = Runnable {
+            val v = pendingVolume ?: return@Runnable
+            pendingVolume = null
+            lastVolumeWriteAt = android.os.SystemClock.uptimeMillis()
+            val stream = pendingVolumeStream
+            if (DeviceControls.setVolume(this@PanelService, stream, v)) {
+                if (stream == AudioManager.STREAM_MUSIC) {
+                    Prefs.setLastVolume(this@PanelService, v)
+                }
+            }
+            if (systemVolumeUi) DeviceControls.showVolumeUi(this@PanelService, stream)
+        }
+        fun writeVolumeThrottled(stream: Int, v: Int) {
+            pendingVolumeStream = stream
+            pendingVolume = v
+            if (volumeFlushScheduled) return
+            val elapsed = android.os.SystemClock.uptimeMillis() - lastVolumeWriteAt
+            if (elapsed >= 50) {
+                flushVolume.run()
+            } else {
+                volumeFlushScheduled = true
+                handler.postDelayed({ volumeFlushScheduled = false; flushVolume.run() }, 50 - elapsed)
+            }
+        }
+        fun flushVolumeNow() {
+            if (pendingVolume != null) flushVolume.run()
+        }
+
         fun renderStreamTints() {
             views.streamButtons.forEachIndexed { index, icon ->
+                val selected = index == streamIndex
+                // v1.8：选中的流 = 实底高亮块 + 反色图标；其它 = 透明 + 灰图标（分段胶囊底）
                 icon.imageTintList = ColorStateList.valueOf(
-                    if (index == streamIndex) views.accentColor else views.idleColor
+                    if (selected) views.onAccentColor else views.idleColor
                 )
+                icon.background = if (selected) {
+                    GradientDrawable().apply {
+                        cornerRadius = views.streamPillRadiusPx.toFloat()
+                        setColor(views.accentColor)
+                    }
+                } else {
+                    null
+                }
             }
         }
 
         fun bindStream(index: Int) {
+            flushVolumeNow()
             streamIndex = index.coerceIn(0, DeviceControls.VOLUME_STREAMS.lastIndex)
             // v1.6.1：记住选中的音量流，下次弹面板还是这条
             Prefs.setVolumeStreamIndex(this, streamIndex)
@@ -419,17 +491,11 @@ class PanelService : Service() {
             val vMax = range[1]
             val value = (progress + vMin).coerceIn(vMin, vMax)
             views.volumeBar.valueText = formatValue(valueMode, value, vMin, vMax)
-            if (DeviceControls.setVolume(this, item.stream, value)) {
-                // 只有媒体音量记到"上次值"里（铃声/闹钟/通话不参与备份的 lastValues）
-                if (item.stream == AudioManager.STREAM_MUSIC) {
-                    Prefs.setLastVolume(this, value)
-                }
-            }
-            // 设置里打开了"调音量时显示系统音量条"：顺手把系统那条刷出来
-            if (systemVolumeUi) DeviceControls.showVolumeUi(this, item.stream)
+            writeVolumeThrottled(item.stream, value)
         }
         views.volumeBar.onStartTracking = { }
         views.volumeBar.onStopTracking = {
+            flushVolumeNow()
             scheduleAutoHide()
         }
         views.streamButtons.forEachIndexed { index, icon ->
@@ -565,13 +631,9 @@ class PanelService : Service() {
             }
         }
 
-        // 点面板外面（蒙层）就退出
-        views.root.setOnTouchListener { _, event ->
-            if (event.action == MotionEvent.ACTION_DOWN) {
-                hidePanel()
-            }
-            true
-        }
+        // v1.8：点面板外空白 → 收起；在面板上向下拖（跟手、可反悔）松手后收起（托盘起来）
+        views.root.onOutsideTap = { hidePanel() }
+        views.root.onDismissByDrag = { hidePanel() }
 
         views.settingsButton.setOnClickListener {
             hidePanel()

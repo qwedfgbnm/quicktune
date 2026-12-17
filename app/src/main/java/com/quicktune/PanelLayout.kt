@@ -13,25 +13,26 @@ import android.widget.TextView
 /**
  * 悬浮面板用纯代码搭界面（不依赖 XML，也不在悬浮窗里跑 Compose）。
  *
- * v1.6 结构（三行，高度永远固定，没有任何空白占位行）：
+ * v1.8 结构（画面一行 / 音量一行 / 两条胶囊 / 底部提示）：
  *
  * ```
- * [自动亮度图标] [媒体][铃声][闹钟][通话]
+ * [☀自动亮度][🌙深色][👁护眼]                        [⚙]   ← 画面类 + 右上角设置
+ * [ (媒体|铃声|闹钟|通话) 分段胶囊 ][🔇静音][⛔勿扰]        ← 音量类；四流在分段胶囊里
  * [ (太阳) 亮度          ………            120 ]   ← 胶囊内部自带标签和数值
  * [ (喇叭) 媒体音量       ……             85 ]
- * [点空白处收起                           ⚙ ]
+ * [点空白处收起 ]
  * ```
  */
 class PanelViews(
-    val root: FrameLayout,
+    val root: PanelRootView,
     val panel: LinearLayout,
     val brightnessBar: CapsuleSeekBar,
     /** 自动亮度开关（太阳图标，亮=自动 / 暗=手动） */
     val autoBrightnessButton: ImageView,
     val volumeBar: CapsuleSeekBar,
-    /** 4 个音量流图标：媒体 / 铃声 / 闹钟 / 通话 */
+    /** 4 个音量流图标：媒体 / 铃声 / 闹钟 / 通话（装在分段胶囊里） */
     val streamButtons: List<ImageView>,
-    /** v1.7 第二行：深色 / 护眼 / 静音 / 勿扰 */
+    /** 系统模式图标：深色 / 护眼（画面行）；静音 / 勿扰（音量行） */
     val darkModeButton: ImageView,
     val eyeCareButton: ImageView,
     val silentButton: ImageView,
@@ -42,9 +43,13 @@ class PanelViews(
     internal val bottomGapPx: Int,
     /** 面板底边离屏幕底边要保持的距离（像素），用来避让手势导航条 */
     val bottomGuardPx: Int,
-    /** 高亮色 / 普通色，用于切换自动亮度图标和音量流图标的选中态 */
+    /** 高亮色 / 普通色，用于切换选中态 */
     val accentColor: Int,
     val idleColor: Int,
+    /** 分段胶囊的圆角（px）：PanelService 画选中块时用 */
+    val streamPillRadiusPx: Int,
+    /** 高亮底色上的图标颜色（自动取黑/白，保证看得清） */
+    val onAccentColor: Int,
 )
 
 object PanelLayout {
@@ -62,20 +67,16 @@ object PanelLayout {
         val cardArgb = (cardAlpha shl 24) or cardRgb
         val lightBg = luminance(cardRgb) > 0.55f
 
-        val mainText = if (lightBg) 0xFF14161C.toInt() else 0xFFFFFFFF.toInt()
         val dimText = if (lightBg) 0xB314161C.toInt() else 0xB3FFFFFF.toInt()
         val tipColor = if (lightBg) 0x9914161C.toInt() else 0x80FFFFFF.toInt()
         val iconColor = if (lightBg) 0xE614161C.toInt() else 0xE6FFFFFF.toInt()
-        // 滑块颜色：用户自选了就用他的，否则按面板深浅自动挑
         val customSlider = Prefs.sliderColor(context)
         val fillColor = when {
             customSlider >= 0 -> 0xFF000000.toInt() or (customSlider and 0xFFFFFF)
             lightBg -> ACCENT_LIGHT
             else -> ACCENT_DARK
         }
-        // 未填充轨道 = 滑块颜色 22% 透明度（白面板配白滑块时也不会看不见）
         val trackColor = (0x38 shl 24) or (fillColor and 0xFFFFFF)
-        // 填充盖住图标/文字时，用与填充色对比的颜色（滑块是浅色时改深色）
         val onFillColor = if (luminance(fillColor and 0xFFFFFF) > 0.6f) {
             0xFF14161C.toInt()
         } else {
@@ -83,15 +84,19 @@ object PanelLayout {
         }
         val accentText = if (lightBg) 0xFF1565C0.toInt() else ACCENT_DARK
         val idleIconColor = if (lightBg) 0x9914161C.toInt() else 0x99FFFFFF.toInt()
+        val onAccent = if (luminance(accentText and 0xFFFFFF) > 0.65f) {
+            0xFF14161C.toInt()
+        } else {
+            0xFFFFFFFF.toInt()
+        }
 
-        val valueMode = Prefs.valueMode(context)
         val showLabels = Prefs.showLabels(context)
         val showIcons = Prefs.showIcons(context)
 
         // ---------- 蒙层 ----------
         val dimArgb = Prefs.dimAlpha(context).coerceIn(0, 255) shl 24
 
-        val root = FrameLayout(context).apply {
+        val root = PanelRootView(context).apply {
             setBackgroundColor(dimArgb)
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -103,14 +108,26 @@ object PanelLayout {
         val panel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             isClickable = true
-            setPadding(dp(14), dp(12), dp(14), dp(8))
+            setPadding(dp(14), dp(10), dp(14), dp(8))
             background = GradientDrawable().apply {
                 setColor(cardArgb)
                 cornerRadius = dp(24).toFloat()
             }
         }
 
-        // ---------- 第一行：自动亮度 + 4 个音量流图标 ----------
+        fun iconButton(iconRes: Int, descRes: Int, sizeDp: Int = 42, padDp: Int = 10): ImageView =
+            ImageView(context).apply {
+                setImageResource(iconRes)
+                contentDescription = context.getString(descRes)
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                isClickable = true
+                isFocusable = true
+                setPadding(dp(padDp), dp(padDp), dp(padDp), dp(padDp))
+                imageTintList = ColorStateList.valueOf(idleIconColor)
+                layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+            }
+
+        // ---------- 第一行：画面类（自动亮度 / 深色 / 护眼） + 右上角设置 ----------
         val autoOn = DeviceControls.isAutoBrightness(context)
         val autoBrightnessButton = ImageView(context).apply {
             setImageResource(if (autoOn) R.drawable.ic_sun_auto else R.drawable.ic_sun)
@@ -121,7 +138,29 @@ object PanelLayout {
             isFocusable = true
             setPadding(dp(9), dp(9), dp(9), dp(9))
         }
+        val darkModeButton = iconButton(R.drawable.ic_dark_mode, R.string.panel_dark_mode)
+        val eyeCareButton = iconButton(R.drawable.ic_eye, R.string.panel_eye_care)
+        val settingsButton = ImageView(context).apply {
+            setImageResource(R.drawable.ic_settings)
+            imageTintList = ColorStateList.valueOf(accentText)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            contentDescription = context.getString(R.string.action_settings)
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(11), dp(11), dp(11), dp(11))
+        }
 
+        val displayRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(autoBrightnessButton, LinearLayout.LayoutParams(dp(42), dp(42)))
+            addView(darkModeButton, LinearLayout.LayoutParams(dp(42), dp(42)))
+            addView(eyeCareButton, LinearLayout.LayoutParams(dp(42), dp(42)))
+            addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+            addView(settingsButton, LinearLayout.LayoutParams(dp(44), dp(44)))
+        }
+
+        // ---------- 第二行：音量类（四流分段胶囊 + 静音 + 勿扰） ----------
         val streamButtons = DeviceControls.VOLUME_STREAMS.mapIndexed { index, item ->
             ImageView(context).apply {
                 setImageResource(item.iconResId)
@@ -129,42 +168,44 @@ object PanelLayout {
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 isClickable = true
                 isFocusable = true
-                setPadding(dp(10), dp(10), dp(10), dp(10))
-                imageTintList = ColorStateList.valueOf(if (index == 0) accentText else idleIconColor)
+                setPadding(dp(9), dp(9), dp(9), dp(9))
+                // 选中的那个：实底高亮块；其它：透明（外面那层胶囊的底色就够区分了）
+                if (index == 0) {
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(15).toFloat()
+                        setColor(accentText)
+                    }
+                    imageTintList = ColorStateList.valueOf(onAccent)
+                } else {
+                    imageTintList = ColorStateList.valueOf(idleIconColor)
+                }
             }
         }
-
-        val iconRow = LinearLayout(context).apply {
+        val streamPill = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            addView(autoBrightnessButton, LinearLayout.LayoutParams(dp(42), dp(42)))
-            addView(View(context), LinearLayout.LayoutParams(dp(6), 1))
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(18).toFloat()
+                setColor((idleIconColor and 0xFFFFFF) or (0x1F shl 24))
+            }
             streamButtons.forEach { icon ->
-                addView(icon, LinearLayout.LayoutParams(dp(42), dp(42)))
+                addView(icon, LinearLayout.LayoutParams(dp(38), dp(38)))
             }
-            addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
         }
+        val silentButton = iconButton(R.drawable.ic_volume_off, R.string.panel_silent)
+        val dndButton = iconButton(R.drawable.ic_dnd, R.string.panel_dnd)
 
-        // ---------- 第二行：深色 / 护眼 / 静音 / 勿扰（v1.7） ----------
-        fun modeButton(iconRes: Int, descRes: Int): ImageView = ImageView(context).apply {
-            setImageResource(iconRes)
-            contentDescription = context.getString(descRes)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            isClickable = true
-            isFocusable = true
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-            imageTintList = ColorStateList.valueOf(idleIconColor)
-        }
-        val darkModeButton = modeButton(R.drawable.ic_dark_mode, R.string.panel_dark_mode)
-        val eyeCareButton = modeButton(R.drawable.ic_eye, R.string.panel_eye_care)
-        val silentButton = modeButton(R.drawable.ic_volume_off, R.string.panel_silent)
-        val dndButton = modeButton(R.drawable.ic_dnd, R.string.panel_dnd)
-        val modeRow = LinearLayout(context).apply {
+        val audioRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            listOf(darkModeButton, eyeCareButton, silentButton, dndButton).forEach { btn ->
-                addView(btn, LinearLayout.LayoutParams(dp(42), dp(42)))
-            }
+            addView(streamPill, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
+            addView(View(context), LinearLayout.LayoutParams(dp(4), 1))
+            addView(silentButton, LinearLayout.LayoutParams(dp(42), dp(42)))
+            addView(dndButton, LinearLayout.LayoutParams(dp(42), dp(42)))
             addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
         }
 
@@ -192,32 +233,21 @@ object PanelLayout {
             valueColor = dimText,
             contentDescription = context.getString(R.string.panel_volume)
         )
-        // valueMode 先留给 PanelService 填（这里只是避免未初始化）
         volumeBar.valueText = ""
         // v1.7：亮度滑块用非线性曲线（贴近系统亮度条），音量保持线性
         brightnessBar.gamma = Prefs.brightnessGamma(context)
         volumeBar.gamma = 1f
 
-        // ---------- 底部：提示 + 齿轮 ----------
+        // ---------- 底部：提示（齿轮已挪到右上角） ----------
         val tip = TextView(context).apply {
             text = context.getString(R.string.panel_tip)
             setTextColor(tipColor)
             textSize = 12f
         }
-        val settingsButton = ImageView(context).apply {
-            setImageResource(R.drawable.ic_settings)
-            imageTintList = ColorStateList.valueOf(accentText)
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            contentDescription = context.getString(R.string.action_settings)
-            isClickable = true
-            isFocusable = true
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-        }
         val footer = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(tip, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            addView(settingsButton, LinearLayout.LayoutParams(dp(44), dp(44)))
         }
 
         fun matchWidth(topMargin: Int = 0) = LinearLayout.LayoutParams(
@@ -225,8 +255,8 @@ object PanelLayout {
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { this.topMargin = topMargin }
 
-        panel.addView(iconRow, matchWidth())
-        panel.addView(modeRow, matchWidth(dp(2)))
+        panel.addView(displayRow, matchWidth())
+        panel.addView(audioRow, matchWidth(dp(2)))
         // v1.7：亮度 / 音量胶囊可以互换位置（默认亮度在上）
         if (Prefs.swapSliders(context)) {
             panel.addView(volumeBar, matchWidth(dp(6)))
@@ -251,6 +281,7 @@ object PanelLayout {
             bottomMargin = bottomGap + guard
         }
         root.addView(panel, panelParams)
+        root.panel = panel
 
         return PanelViews(
             root = root,
@@ -268,7 +299,9 @@ object PanelLayout {
             bottomGapPx = bottomGap,
             bottomGuardPx = guard,
             accentColor = accentText,
-            idleColor = idleIconColor
+            idleColor = idleIconColor,
+            streamPillRadiusPx = dp(15),
+            onAccentColor = onAccent
         )
     }
 

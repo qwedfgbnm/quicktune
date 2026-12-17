@@ -58,6 +58,17 @@ class CapsuleSeekBar(context: Context) : View(context) {
     private var maxValue = 1
 
     /**
+     * 视觉位置（0..1，连续 float）。v1.8：
+     *  - 填充条 / 图标是否被覆盖 都用它 → 拖动时**连续跟手**（不再按整数档位一格一格跳）
+     *  - 档位少的流（通话 0–15）和低 γ 的亮度，数字照旧量化，但拇指底下的位置是平滑的
+     */
+    private var visualFraction = 0f
+
+    // 缓存数值文字宽度，避免每帧 measureText
+    private var cachedValueStr = ""
+    private var cachedValueWidth = 0f
+
+    /**
      * 非线性曲线：滑块位置 = 归一化值的 γ 次幂（v1.7）。
      * γ = 1 就是线性；亮度默认 0.24（系统亮度条就是这种感知曲线：128 显示在 ~85% 处）。
      */
@@ -74,9 +85,14 @@ class CapsuleSeekBar(context: Context) : View(context) {
         return if (gamma == 1f) f else f.pow(gamma)
     }
 
+    private fun fromVisual(visual: Float): Float {
+        val v = visual.coerceIn(0f, 1f)
+        return if (gamma == 1f) v else v.pow(1f / gamma)
+    }
+
     /** 当前位置的"视觉百分比"（给"显示百分比"用，和滑块看齐） */
     fun visualPercent(): Int =
-        (toVisual(progressValue.toFloat() / maxValue) * 100f).roundToInt().coerceIn(0, 100)
+        (visualFraction * 100f).roundToInt().coerceIn(0, 100)
 
     /** 数值 → 视觉位置用的曲线换算（给 Percentage 计算用） */
     fun visualFractionOf(value: Int): Float =
@@ -85,13 +101,18 @@ class CapsuleSeekBar(context: Context) : View(context) {
     /** 程序性变化（自动亮度 / 切换音量流）带 200ms 缓动动画；拖动不会被动画干扰 */
     fun animateTo(target: Int, duration: Long = 200L) {
         val to = target.coerceIn(0, maxValue)
-        if (to == progressValue) return
+        val targetVisual = toVisual(to.toFloat() / maxValue)
+        if (kotlin.math.abs(targetVisual - visualFraction) < 0.0005f) {
+            progressValue = to
+            return
+        }
         animator?.cancel()
-        animator = ValueAnimator.ofInt(progressValue, to).apply {
+        animator = ValueAnimator.ofFloat(visualFraction, targetVisual).apply {
             this.duration = duration
             interpolator = DecelerateInterpolator()
             addUpdateListener { anim ->
-                progressValue = anim.animatedValue as Int
+                visualFraction = anim.animatedValue as Float
+                progressValue = (fromVisual(visualFraction) * maxValue).roundToInt().coerceIn(0, maxValue)
                 invalidate()
             }
             start()
@@ -183,6 +204,7 @@ class CapsuleSeekBar(context: Context) : View(context) {
             val clamped = value.coerceIn(0, maxValue)
             if (clamped != progressValue) {
                 progressValue = clamped
+                visualFraction = toVisual(clamped.toFloat() / maxValue)
                 invalidate()
             }
         }
@@ -216,8 +238,8 @@ class CapsuleSeekBar(context: Context) : View(context) {
         rect.set(0f, top, w, bottom)
         canvas.drawRoundRect(rect, radius, radius, paint)
 
-        // 已填充部分（非线性：用 γ 曲线换算成视觉比例）
-        val fraction = toVisual(progressValue.toFloat() / maxValue)
+        // 已填充部分：用连续的 visualFraction（v1.8：不再按整数档位重建，拖动更顺）
+        val fraction = visualFraction
         val fillWidth = (w * fraction).coerceIn(0f, w)
         if (fillWidth > 0f) {
             paint.color = fillColor
@@ -246,11 +268,15 @@ class CapsuleSeekBar(context: Context) : View(context) {
             canvas.drawText(labelText.toString(), textStart, baseLine, textPaint)
         }
 
-        // 右端数值文字
+        // 右端数值文字（长度变了才重新 measureText，避免每帧重复量）
         if (valueText.isNotEmpty()) {
             val text = valueText.toString()
             boldTextPaint.textSize = 13 * density
-            val textWidth = boldTextPaint.measureText(text)
+            if (text != cachedValueStr) {
+                cachedValueStr = text
+                cachedValueWidth = boldTextPaint.measureText(text)
+            }
+            val textWidth = cachedValueWidth
             val x = w - textEndInsetPx - textWidth
             val covered = fillWidth >= x - (4 * density)
             boldTextPaint.color = if (covered) onFillValueColor else valueColor
@@ -301,12 +327,13 @@ class CapsuleSeekBar(context: Context) : View(context) {
     private fun updateFromTouch(x: Float) {
         if (width <= 0) return
         val visual = (x / width).coerceIn(0f, 1f)
-        // 视觉位置 → 真实值（曲线的反函数）
-        val fraction = if (gamma == 1f) visual else visual.pow(1f / gamma)
+        // v1.8：视觉位置用连续 float —— 手指划到哪填充就到哪，不再一格一格跳
+        visualFraction = visual
+        val fraction = fromVisual(visual)
         val value = (fraction * maxValue).roundToInt().coerceIn(0, maxValue)
+        invalidate()
         if (value != progressValue) {
             progressValue = value
-            invalidate()
             onProgressChanged?.invoke(value)
         }
     }
