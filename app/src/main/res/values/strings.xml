@@ -11,6 +11,12 @@
     <string name="panel_call">通话音量</string>
     <string name="panel_auto">自动</string>
     <string name="panel_manual">手动</string>
+    <string name="panel_dark_mode">深色模式</string>
+    <string name="panel_eye_care">护眼模式</string>
+    <string name="panel_silent">静音</string>
+    <string name="panel_dnd">勿扰模式</string>
+    <string name="hint_eye_unsupported">当前系统不支持在本软件里开关护眼模式</string>
+    <string name="hint_need_dnd_access">需要授予「勿扰访问权限」，正在打开设置…</string>
     <string name="panel_tip">点空白处收起</string>
     <string name="action_settings">设置</string>
     <string name="hint_switched_manual">已从自动亮度切换为手动亮度</string>

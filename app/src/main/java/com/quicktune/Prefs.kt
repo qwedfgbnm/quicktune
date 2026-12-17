@@ -53,6 +53,15 @@ object Prefs {
     /** 面板上次选中的音量流下标（0=媒体 1=铃声 2=闹钟 3=通话），下次打开沿用 */
     private const val KEY_VOLUME_STREAM = "volume_stream_index"
 
+    /** 亮度在上还是音量在上（v1.7） */
+    private const val KEY_SWAP_SLIDERS = "swap_sliders"
+
+    /**
+     * 亮度滑块的 γ×100（15..100，100=线性）。
+     * 默认 34：实测系统亮度条"中点 = 亮度 35"，反推 γ≈0.34（此时 128 显示在 ~79% 处）。
+     */
+    private const val KEY_BRIGHT_GAMMA = "brightness_gamma_pct"
+
     /** 蒙层（整屏黑幕）默认 alpha 0..255（旧版 70% → 179） */
     const val DEFAULT_DIM_ALPHA = 179
 
@@ -65,6 +74,9 @@ object Prefs {
 
     /** 面板底部留白（手动）允许的范围，单位 px */
     const val MAX_BOTTOM_GAP_PX = 600
+
+    /** 亮度滑块 γ 默认值 ×100（34 → γ=0.34，贴合系统亮度条：中点≈亮度 35） */
+    const val DEFAULT_BRIGHT_GAMMA_PCT = 34
 
     /** 面板可选底色（都是 RGB，透明度单独用滑块调） */
     val CARD_COLORS = listOf(
@@ -303,6 +315,24 @@ object Prefs {
         sp(context).edit()
             .putInt(KEY_VOLUME_STREAM, index.coerceIn(0, DeviceControls.VOLUME_STREAMS.lastIndex))
             .apply()
+    }
+
+    /** 亮度/音量胶囊是否互换位置（true = 音量在上） */
+    fun swapSliders(context: Context): Boolean = sp(context).getBoolean(KEY_SWAP_SLIDERS, false)
+
+    fun setSwapSliders(context: Context, value: Boolean) {
+        sp(context).edit().putBoolean(KEY_SWAP_SLIDERS, value).apply()
+    }
+
+    /** 亮度滑块的 γ（返回 0.15..1.00；1.00 = 线性） */
+    fun brightnessGamma(context: Context): Float =
+        sp(context).getInt(KEY_BRIGHT_GAMMA, DEFAULT_BRIGHT_GAMMA_PCT).coerceIn(15, 100) / 100f
+
+    fun brightnessGammaPct(context: Context): Int =
+        sp(context).getInt(KEY_BRIGHT_GAMMA, DEFAULT_BRIGHT_GAMMA_PCT).coerceIn(15, 100)
+
+    fun setBrightnessGammaPct(context: Context, value: Int) {
+        sp(context).edit().putInt(KEY_BRIGHT_GAMMA, value.coerceIn(15, 100)).apply()
     }
 
     /** 设置页深色模式（只影响设置页；悬浮面板用自己设定的颜色，不受影响） */

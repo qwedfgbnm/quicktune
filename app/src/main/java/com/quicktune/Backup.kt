@@ -20,8 +20,9 @@ object Backup {
      * v3（App 1.4 起）：数值显示改成三选一（valueMode），并加入图标开关、系统音量条开关。
      * v4（App 1.5 起）：加入设置页深色模式 themeMode。
      * v5（App 1.6 起）：加入四条音量流各自的调节范围 volumeRanges。
+     * v6（App 1.7 起）：加入滑块互换 swapSliders、亮度曲线 brightnessGammaPct。
      */
-    const val FORMAT_VERSION = 5
+    const val FORMAT_VERSION = 6
 
     fun defaultFileName(): String {
         val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
@@ -66,6 +67,9 @@ object Backup {
                 )
             }
             put("volumeRanges", ranges)
+            // v6
+            put("swapSliders", Prefs.swapSliders(context))
+            put("brightnessGammaPct", Prefs.brightnessGammaPct(context))
         }
         val lastValues = JSONObject().apply {
             put("brightness", Prefs.lastBrightness(context))
@@ -139,6 +143,16 @@ object Backup {
             val storedTheme = settings.optString("themeMode", "")
             if (storedTheme.isNotEmpty() && storedTheme in Prefs.ALL_THEME_MODES) {
                 Prefs.setThemeMode(context, storedTheme)
+            }
+            // v6：滑块互换 + 亮度曲线
+            if (settings.has("swapSliders")) {
+                Prefs.setSwapSliders(context, settings.optBoolean("swapSliders", false))
+            }
+            if (settings.has("brightnessGammaPct")) {
+                Prefs.setBrightnessGammaPct(
+                    context,
+                    settings.optInt("brightnessGammaPct", Prefs.DEFAULT_BRIGHT_GAMMA_PCT)
+                )
             }
             if (settings.has("sliderColor")) {
                 val hex = settings.optString("sliderColor", "")

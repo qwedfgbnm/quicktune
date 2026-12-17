@@ -44,6 +44,8 @@ class SchemeActivity : Activity() {
         // v1.4 新增：直接用原始数值控制（亮度 0-255 / 音量 0-150 档）
         val level = uri.getQueryParameter("level")?.toIntOrNull()
         val levelDelta = uri.getQueryParameter("levelDelta")?.toIntOrNull()
+        // v1.7 新增：stream=media|ring|alarm|call（默认 media；也认几个别名）
+        val streamId = normalizeStreamId(uri.getQueryParameter("stream"))
 
         when (action) {
             "panel" -> PanelService.show(this)
@@ -54,7 +56,7 @@ class SchemeActivity : Activity() {
             )
 
             "brightness" -> adjustBrightness(value, delta, level, levelDelta)
-            "volume" -> adjustVolume(value, delta, level, levelDelta)
+            "volume" -> adjustVolume(streamId, value, delta, level, levelDelta)
             else -> Log.i("QuickTune", "unknown scheme action: $action")
         }
     }
@@ -83,11 +85,26 @@ class SchemeActivity : Activity() {
         }
     }
 
-    private fun adjustVolume(value: Int?, delta: Int?, level: Int?, levelDelta: Int?) {
-        val range = DeviceControls.volumeRange(this)
+    /** stream 参数归一化：认 media/music、ring/ringer/铃声、alarm/闹钟、call/voice/通话，其它一律当 media */
+    private fun normalizeStreamId(raw: String?): String {
+        val s = raw?.trim()?.lowercase() ?: return "media"
+        return when {
+            s.isEmpty() -> "media"
+            s == "media" || s == "music" -> "media"
+            s == "ring" || s == "ringer" || s == "ringtone" -> "ring"
+            s == "alarm" -> "alarm"
+            s == "call" || s == "voice" || s == "voicecall" -> "call"
+            else -> "media"
+        }
+    }
+
+    private fun adjustVolume(streamId: String, value: Int?, delta: Int?, level: Int?, levelDelta: Int?) {
+        val item = DeviceControls.VOLUME_STREAMS.firstOrNull { it.id == streamId }
+            ?: DeviceControls.VOLUME_STREAMS.first()
+        val range = DeviceControls.volumeRange(this, item.stream)
         val min = range[0]
         val max = range[1]
-        val current = DeviceControls.volume(this)
+        val current = DeviceControls.volume(this, item.stream)
         val target = when {
             level != null -> level
             levelDelta != null -> current + levelDelta
@@ -101,8 +118,9 @@ class SchemeActivity : Activity() {
                 DeviceControls.fromPercent(targetPct, min, max)
             }
         }.coerceIn(min, max)
-        if (DeviceControls.setVolume(this, target)) {
-            Prefs.setLastVolume(this, target)
+        if (DeviceControls.setVolume(this, item.stream, target)) {
+            // 只有媒体音量记到"上次值"里（和面板逻辑一致）
+            if (item.id == "media") Prefs.setLastVolume(this, target)
         }
     }
 }

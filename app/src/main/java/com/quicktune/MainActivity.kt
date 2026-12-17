@@ -150,6 +150,12 @@ class MainActivity : ComponentActivity() {
 private data class UiState(
     val overlay: Boolean = false,
     val writeSettings: Boolean = false,
+    /** WRITE_SECURE_SETTINGS（只能用 adb/Shizuku 授，切系统深色模式用） */
+    val secureSettings: Boolean = false,
+    /** Shizuku（可选：深色/护眼真开关） */
+    val shizukuInstalled: Boolean = false,
+    val shizukuRunning: Boolean = false,
+    val shizukuGranted: Boolean = false,
     val notifications: Boolean = true,
     val batteryFree: Boolean = false,
     val autoStart: Boolean = true,
@@ -179,10 +185,14 @@ private data class UiState(
      * 不重组，滑块就"拖了不回弹也不显示新值"。放进 UiState 才会触发重组。
      */
     val volumeRanges: List<Pair<Int, Int>> = listOf(0 to 150, 0 to 15, 0 to 15, 0 to 15),
+    /** 亮度/音量胶囊互换（true = 音量在上） */
+    val swapSliders: Boolean = false,
+    /** 亮度滑块 γ×100（100=线性；默认 34 贴合系统亮度条：中点≈亮度 35） */
+    val brightnessGammaPct: Int = Prefs.DEFAULT_BRIGHT_GAMMA_PCT,
     val themeMode: String = Prefs.THEME_DEFAULT,
 ) {
     val grantedCount: Int
-        get() = listOf(overlay, writeSettings, notifications, batteryFree).count { it }
+        get() = listOf(overlay, writeSettings, secureSettings, notifications, batteryFree).count { it }
 }
 
 private fun readState(context: Context): UiState {
@@ -196,6 +206,10 @@ private fun readState(context: Context): UiState {
     return UiState(
         overlay = Settings.canDrawOverlays(context),
         writeSettings = Settings.System.canWrite(context),
+        secureSettings = DeviceControls.hasWriteSecureSettings(context),
+        shizukuInstalled = ShizukuBridge.isInstalled(context),
+        shizukuRunning = ShizukuBridge.isRunning(),
+        shizukuGranted = ShizukuBridge.isGranted(),
         notifications = notifications,
         batteryFree = powerManager?.isIgnoringBatteryOptimizations(context.packageName) ?: false,
         autoStart = Prefs.autoStart(context),
@@ -221,6 +235,8 @@ private fun readState(context: Context): UiState {
             val range = DeviceControls.volumeRange(context, stream.stream)
             range[0] to range[1]
         },
+        swapSliders = Prefs.swapSliders(context),
+        brightnessGammaPct = Prefs.brightnessGammaPct(context),
         themeMode = Prefs.themeMode(context),
     )
 }
@@ -459,7 +475,7 @@ private fun MainPage(
 
         NavRow(
             title = "需要的权限",
-            subtitle = "${state.grantedCount}/4 已授权（悬浮窗 · 修改系统设置 · 通知 · 电池优化）",
+            subtitle = "${state.grantedCount}/5 已授权（悬浮窗 · 修改系统设置 · 写入安全设置 · 通知 · 电池优化）",
             onClick = { onOpen(SettingsPage.PERMISSIONS) }
         )
         NavRow(
@@ -565,6 +581,46 @@ private fun PermissionsContent(
                 granted = state.writeSettings,
                 subtitle = "用来调屏幕亮度 / 自动亮度开关；不给的话只能调音量",
                 onAction = { openWriteSettings(context) }
+            )
+            HorizontalDivider()
+            PermissionRow(
+                title = "写入安全设置（切换系统深色模式）",
+                granted = state.secureSettings,
+                subtitle = "只能用 adb / Shizuku 授：pm grant ${context.packageName} android.permission.WRITE_SECURE_SETTINGS（点右边按钮复制命令）",
+                onAction = { copySecureGrantCommand(context) }
+            )
+            HorizontalDivider()
+            // v1.7：Shizuku（小米上深色 / 护眼 只能靠它的 shell 身份）
+            PermissionRow(
+                title = "Shizuku（可选：深色 / 护眼 真开关）",
+                granted = state.shizukuGranted,
+                subtitle = when {
+                    !state.shizukuInstalled ->
+                        "未安装 Shizuku。装了并授权后，面板上的深色/护眼可以直接切换，不用跳到系统设置页"
+                    !state.shizukuRunning ->
+                        "Shizuku 已安装但服务没在运行，请先打开 Shizuku App 启动服务（重启手机后也需要重启它）"
+                    !state.shizukuGranted ->
+                        "已检测到 Shizuku，点右边按钮授权一次即可（授权框由 Shizuku 弹出）"
+                    else ->
+                        "已授权：面板上的深色 / 护眼 会通过 Shizuku 直接切换"
+                },
+                onAction = {
+                    when {
+                        !state.shizukuInstalled -> Toast.makeText(
+                            context,
+                            "请先安装 Shizuku（可在应用商店或 GitHub 搜 Shizuku）",
+                            Toast.LENGTH_LONG
+                        ).show()
+
+                        !state.shizukuRunning -> Toast.makeText(
+                            context,
+                            "请先启动 Shizuku 服务，再回来点这里授权",
+                            Toast.LENGTH_LONG
+                        ).show()
+
+                        else -> ShizukuBridge.requestPermission()
+                    }
+                }
             )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 HorizontalDivider()
@@ -750,6 +806,29 @@ private fun AppearanceContent(context: Context, state: UiState, refresh: () -> U
                 checked = state.showLabels,
                 onCheckedChange = { checked ->
                     Prefs.setShowLabels(context, checked)
+                    refresh()
+                }
+            )
+            HorizontalDivider()
+            // v1.7：亮度 / 音量胶囊互换位置
+            ToggleRow(
+                title = "音量胶囊在上",
+                subtitle = "关着 = 亮度在上（默认）；打开后两条滑块上下互换",
+                checked = state.swapSliders,
+                onCheckedChange = { checked ->
+                    Prefs.setSwapSliders(context, checked)
+                    refresh()
+                }
+            )
+            HorizontalDivider()
+            // v1.7：亮度滑块的非线性曲线
+            NumberFieldSlider(
+                title = "亮度滑块曲线 γ×100（15–100）",
+                value = state.brightnessGammaPct,
+                range = 15..100,
+                note = "100 = 线性；越小越接近系统亮度条。默认 34：滑块中点在亮度 35 左右（和你系统的亮度条一致）。音量滑块始终线性。",
+                onChange = { v ->
+                    Prefs.setBrightnessGammaPct(context, v)
                     refresh()
                 }
             )
@@ -1346,6 +1425,16 @@ private fun ToggleRow(
             )
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+/** 复制「写入安全设置」的授权命令（只能在 adb / Shizuku 里执行） */
+private fun copySecureGrantCommand(context: Context) {
+    val cmd = "pm grant ${context.packageName} android.permission.WRITE_SECURE_SETTINGS"
+    runCatching {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+        cm?.setPrimaryClip(android.content.ClipData.newPlainText("quicktune", cmd))
+        Toast.makeText(context, "已复制命令：$cmd", Toast.LENGTH_LONG).show()
     }
 }
 

@@ -31,6 +31,11 @@ class PanelViews(
     val volumeBar: CapsuleSeekBar,
     /** 4 个音量流图标：媒体 / 铃声 / 闹钟 / 通话 */
     val streamButtons: List<ImageView>,
+    /** v1.7 第二行：深色 / 护眼 / 静音 / 勿扰 */
+    val darkModeButton: ImageView,
+    val eyeCareButton: ImageView,
+    val silentButton: ImageView,
+    val dndButton: ImageView,
     /** 底部提示文字（平时是"点空白处收起"，有临时提示时会被替换） */
     val tip: TextView,
     val settingsButton: ImageView,
@@ -140,6 +145,29 @@ object PanelLayout {
             addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
         }
 
+        // ---------- 第二行：深色 / 护眼 / 静音 / 勿扰（v1.7） ----------
+        fun modeButton(iconRes: Int, descRes: Int): ImageView = ImageView(context).apply {
+            setImageResource(iconRes)
+            contentDescription = context.getString(descRes)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            imageTintList = ColorStateList.valueOf(idleIconColor)
+        }
+        val darkModeButton = modeButton(R.drawable.ic_dark_mode, R.string.panel_dark_mode)
+        val eyeCareButton = modeButton(R.drawable.ic_eye, R.string.panel_eye_care)
+        val silentButton = modeButton(R.drawable.ic_volume_off, R.string.panel_silent)
+        val dndButton = modeButton(R.drawable.ic_dnd, R.string.panel_dnd)
+        val modeRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            listOf(darkModeButton, eyeCareButton, silentButton, dndButton).forEach { btn ->
+                addView(btn, LinearLayout.LayoutParams(dp(42), dp(42)))
+            }
+            addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+        }
+
         // ---------- 两条胶囊滑块（标签与数值都画在胶囊内部） ----------
         val brightnessBar = buildCapsuleBar(
             context = context,
@@ -166,6 +194,9 @@ object PanelLayout {
         )
         // valueMode 先留给 PanelService 填（这里只是避免未初始化）
         volumeBar.valueText = ""
+        // v1.7：亮度滑块用非线性曲线（贴近系统亮度条），音量保持线性
+        brightnessBar.gamma = Prefs.brightnessGamma(context)
+        volumeBar.gamma = 1f
 
         // ---------- 底部：提示 + 齿轮 ----------
         val tip = TextView(context).apply {
@@ -195,8 +226,15 @@ object PanelLayout {
         ).apply { this.topMargin = topMargin }
 
         panel.addView(iconRow, matchWidth())
-        panel.addView(brightnessBar, matchWidth(dp(6)))
-        panel.addView(volumeBar, matchWidth(dp(4)))
+        panel.addView(modeRow, matchWidth(dp(2)))
+        // v1.7：亮度 / 音量胶囊可以互换位置（默认亮度在上）
+        if (Prefs.swapSliders(context)) {
+            panel.addView(volumeBar, matchWidth(dp(6)))
+            panel.addView(brightnessBar, matchWidth(dp(4)))
+        } else {
+            panel.addView(brightnessBar, matchWidth(dp(6)))
+            panel.addView(volumeBar, matchWidth(dp(4)))
+        }
         panel.addView(footer, matchWidth(dp(2)))
 
         // 手动留白时：这个值本身就是"面板底边到屏幕底边的最终距离"，不再叠加 10dp 呼吸留白
@@ -221,6 +259,10 @@ object PanelLayout {
             autoBrightnessButton = autoBrightnessButton,
             volumeBar = volumeBar,
             streamButtons = streamButtons,
+            darkModeButton = darkModeButton,
+            eyeCareButton = eyeCareButton,
+            silentButton = silentButton,
+            dndButton = dndButton,
             tip = tip,
             settingsButton = settingsButton,
             bottomGapPx = bottomGap,

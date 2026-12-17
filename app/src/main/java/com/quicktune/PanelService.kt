@@ -25,6 +25,7 @@ import android.view.WindowManager
 import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.widget.SeekBar
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 
@@ -307,11 +308,13 @@ class PanelService : Service() {
             }
             val body = when (valueMode) {
                 Prefs.VALUE_PERCENT -> {
-                    val pct = if (bMax > bMin) {
-                        Math.round((real - bMin) * 100f / (bMax - bMin))
+                    // v1.7：百分比按"滑块视觉位置"显示（亮度滑块是非线性曲线，和滑块看齐）
+                    val frac = if (bMax > bMin) {
+                        ((real - bMin).toFloat() / (bMax - bMin)).coerceIn(0f, 1f)
                     } else {
-                        0
+                        0f
                     }
+                    val pct = Math.round(SliderCurve.visual(frac, views.brightnessBar.gamma) * 100f)
                     "$pct%"
                 }
                 Prefs.VALUE_NUMBER -> real.toString()
@@ -323,7 +326,8 @@ class PanelService : Service() {
         fun syncBrightness() {
             if (draggingBrightness) return
             val real = DeviceControls.brightness(this)
-            views.brightnessBar.progress = real.coerceIn(bMin, bMax) - bMin
+            // v1.7：自动亮度/程序性变化带 200ms 动画，滑块平滑跟过去
+            views.brightnessBar.animateTo(real.coerceIn(bMin, bMax) - bMin)
             views.brightnessBar.valueText = brightnessValueText(real)
             val overflow = real > bMax || real < bMin
             if (overflow) {
@@ -397,9 +401,10 @@ class PanelService : Service() {
             val vMin = range[0]
             val vMax = range[1]
             views.volumeBar.maxProgress = (vMax - vMin).coerceAtLeast(1)
-            views.volumeBar.progress = DeviceControls.volume(this, item.stream).coerceIn(vMin, vMax) - vMin
-            views.volumeBar.valueText =
-                formatValue(valueMode, views.volumeBar.progress + vMin, vMin, vMax)
+            val target = DeviceControls.volume(this, item.stream).coerceIn(vMin, vMax)
+            // v1.7：切换音量流时平滑滑到新档位
+            views.volumeBar.animateTo(target - vMin)
+            views.volumeBar.valueText = formatValue(valueMode, target, vMin, vMax)
             // v1.6：滑块里的图标跟着当前流换（媒体=喇叭 / 铃声=铃铛 / 闹钟 / 通话）
             views.volumeBar.iconResId = if (showIcons) item.iconResId else 0
             views.volumeBar.labelText = if (showLabels) getString(item.nameResId) else ""
@@ -432,6 +437,133 @@ class PanelService : Service() {
         }
         // 打开面板时沿用它上次停在的那条流
         bindStream(Prefs.volumeStreamIndex(this))
+
+        // ---------- v1.7：第二行系统模式图标（深色 / 护眼 / 静音 / 勿扰） ----------
+        fun renderModeButtons() {
+            val accent = views.accentColor
+            val idle = views.idleColor
+            views.darkModeButton.imageTintList =
+                ColorStateList.valueOf(if (DeviceControls.isNightMode(this)) accent else idle)
+            // v1.7.1：勿扰开着时系统会把铃声模式置成静音，两个图标会一起亮。
+            // 这里在勿扰期间不把"静音"算作开启，避免同时高亮。
+            val dndOn = DeviceControls.isDndOn(this)
+            views.silentButton.imageTintList = ColorStateList.valueOf(
+                if (!dndOn && DeviceControls.isSilent(this)) accent else idle
+            )
+            views.dndButton.imageTintList =
+                ColorStateList.valueOf(if (dndOn) accent else idle)
+            val eyeSupported = DeviceControls.eyeCareSupported(this)
+            // 护眼：系统不支持就置灰（点了会有一行提示）
+            views.eyeCareButton.alpha = if (eyeSupported) 1f else 0.35f
+            views.eyeCareButton.imageTintList = ColorStateList.valueOf(
+                if (eyeSupported && DeviceControls.isEyeCareOn(this)) accent else idle
+            )
+        }
+        renderModeButtons()
+
+        views.darkModeButton.setOnClickListener {
+            val want = !DeviceControls.isNightMode(this)
+            if (DeviceControls.setNightMode(this, want)) {
+                renderModeButtons()
+            } else {
+                // v1.7.4：小米等系统不允许第三方 App 切全局深色（权限由系统角色托管）
+                // → 提示并直接打开系统的「深色模式」设置页，点一下就能切
+                Toast.makeText(
+                    this,
+                    if (ShizukuBridge.isInstalled(this) && !ShizukuBridge.isGranted()) {
+                        "系统限制直接切换，已打开深色设置页（设置→需要的权限 授权 Shizuku 后可一键切换）"
+                    } else {
+                        "当前系统限制第三方切换深色，已打开系统深色设置页"
+                    },
+                    Toast.LENGTH_LONG
+                ).show()
+                hidePanel()
+                val opened = runCatching {
+                    startActivity(
+                        Intent("android.settings.DARK_THEME_SETTINGS")
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }.isSuccess
+                if (!opened) {
+                    runCatching {
+                        startActivity(
+                            Intent(Settings.ACTION_DISPLAY_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }
+            }
+        }
+        views.silentButton.setOnClickListener {
+            // v1.7.2：静音和勿扰各自独立（开勿扰时我们已把铃声模式恢复，见下方勿扰按钮）
+            val want = !DeviceControls.isSilent(this)
+            DeviceControls.setSilent(this, want)
+            renderModeButtons()
+            if (DeviceControls.isSilent(this) != want) {
+                showTipTemp("当前系统状态不允许切换静音（可能被勿扰模式拦住）")
+            }
+        }
+        views.dndButton.setOnClickListener {
+            if (!DeviceControls.hasDndAccess(this)) {
+                showTipTemp(getString(R.string.hint_need_dnd_access), 2500L)
+                runCatching {
+                    startActivity(
+                        Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+            } else {
+                val wantOn = !DeviceControls.isDndOn(this)
+                val wasSilent = DeviceControls.isSilent(this)
+                if (DeviceControls.setDnd(this, wantOn)) {
+                    // v1.7.2：小米在开勿扰时会顺手把铃声模式置成静音。
+                    // 如果开勿扰前不是静音，这里把它恢复成响铃，让"静音"和"勿扰"两个开关互不干扰。
+                    if (wantOn && !wasSilent) DeviceControls.setSilent(this, false)
+                    renderModeButtons()
+                } else {
+                    showTipTemp("切换勿扰模式失败")
+                }
+            }
+        }
+        views.eyeCareButton.setOnClickListener {
+            val supported = DeviceControls.eyeCareSupported(this)
+            Log.i(TAG, "eyeCare click supported=$supported on=${DeviceControls.isEyeCareOn(this)}")
+            if (!supported) {
+                showTipTemp(getString(R.string.hint_eye_unsupported))
+            } else if (DeviceControls.setEyeCare(this, !DeviceControls.isEyeCareOn(this))) {
+                renderModeButtons()
+            } else {
+                // v1.7.5：MIUI/HyperOS 把这个系统键列为"secure setting"，第三方 App 写入会被拒
+                // （日志：IllegalArgumentException: You cannot keep your settings in the secure settings.）
+                // → 提示并打开系统的护眼模式设置页（小米的 newpapermode 页面）
+                Toast.makeText(
+                    this,
+                    if (ShizukuBridge.isInstalled(this) && !ShizukuBridge.isGranted()) {
+                        "系统限制直接切换，已打开护眼设置页（设置→需要的权限 授权 Shizuku 后可一键切换）"
+                    } else {
+                        "系统限制第三方开关护眼，已打开系统护眼设置页"
+                    },
+                    Toast.LENGTH_LONG
+                ).show()
+                hidePanel()
+                val opened = runCatching {
+                    startActivity(
+                        Intent().setClassName(
+                            "com.android.settings",
+                            "com.android.settings.display.newpapermode"
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }.isSuccess
+                if (!opened) {
+                    runCatching {
+                        startActivity(
+                            Intent(Settings.ACTION_DISPLAY_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }
+            }
+        }
 
         // 点面板外面（蒙层）就退出
         views.root.setOnTouchListener { _, event ->

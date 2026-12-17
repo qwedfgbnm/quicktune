@@ -84,7 +84,20 @@ chmod +x ./setup_android_env.sh && ./setup_android_env.sh
 
 ## 更新日志
 
-### v1.6（当前）
+### v1.7（当前）
+- **亮度 / 音量胶囊可互换位置**：设置 → 外观 → 「音量胶囊在上」开关
+- **滑块动画**：自动亮度变化、切换音量流等程序性变化带 200ms 缓动动画（拖动仍然立即跟手，手指按下会取消动画）
+- **接了 Shizuku（可选）**：小米 / HyperOS 把「切全局深色」和「护眼开关」都锁成只有 shell / 系统身份能改。在 设置 → 需要的权限 → **Shizuku** 里授权一次后，面板上的深色 / 护眼 会通过 Shizuku 以 shell 身份执行 `cmd uimode night yes|no` / `settings put system <护眼键> 1|0` 直接切换；没授权 / Shizuku 没在运行 时自动退回“打开系统设置页”。用 Shizuku 的库 `dev.rikka.shizuku:api` + `provider` 13.1.5，只执行这两条写死的命令
+- **系统模式图标**：面板新增第二行 `深色模式 / 护眼模式 / 静音 / 勿扰模式` 4 个图标（长亮=开启）
+  - 深色：`UiModeManager.setNightMode`（新增 `MODIFY_DAY_NIGHT_MODE` 权限）
+  - 静音：`setRingerMode` 静音 ↔ 响铃（新增 `MODIFY_AUDIO_SETTINGS` 权限）
+  - 勿扰：`setInterruptionFilter`，没授权会跳「勿扰访问权限」设置页并提示（新增 `ACCESS_NOTIFICATION_POLICY`）
+  - 护眼：只有系统存在可写的护眼/夜间设置项时才可用；**小米 / HyperOS 没有公开 API，图标置灰，点了提示“当前系统不支持”**
+- **URL Scheme 支持其他音量流**：`volume?stream=ring|alarm|call|media&level=5`（也认 music / ringer / voice 等别名），`value` / `delta` / `level` / `levelDelta` 都能配 stream
+- **亮度滑块非线性（可选）**：设置 → 外观 → 「亮度滑块曲线 γ×100（15–100）」，默认 34，`100` = 线性；按实测贴合系统亮度条（滑块中点 ≈ 亮度 35）。「显示百分比」跟着显示视觉百分比；音量滑块保持线性
+- **备份格式升到 v6**：新增 swapSliders / brightnessGammaPct；v1~v5 备份仍可导入
+
+### v1.6
 - **四条音量流都能设范围**：调节范围页里 媒体 / 铃声 / 闹钟 / 通话 各一组最小最大值（系统上限自动读取）
 - **滑块内图标跟着流切换**：媒体=喇叭、铃声=铃铛、闹钟=闹钟、通话=电话
 - **自动亮度联动 + 超范围处理**：面板显示期间监听系统亮度变化，自动亮度改多少滑块/数值就跟多少；真实值超出你设的范围时滑块夹在端点、数值显示真实值并加 `↑/↓`，底部提示“当前系统亮度 X 超出你设的 min–max”
@@ -157,6 +170,8 @@ chmod +x ./setup_android_env.sh && ./setup_android_env.sh
 | `quicktune://brightness?levelDelta=-20` | 亮度原始值 -20 |
 | `quicktune://volume?level=90` | 媒体音量直接设为 90 档（0–150） |
 | `quicktune://volume?levelDelta=10` | 媒体音量 +10 档 |
+| `quicktune://volume?stream=ring&level=5` | 铃声设为 5 档（`stream` 可写 media / ring / alarm / call，也认 music / ringer / voice 别名；不写 = media）|
+| `quicktune://volume?stream=alarm&value=50` | 闹钟设为（它自定义范围的）50% |
 
 - `value` / `delta` 是**百分比**，在设置里的 [最小, 最大] 区间内换算
 - `level` / `levelDelta` 是**原始数值**，同样会被夹进 [最小, 最大]，越不过上下限
