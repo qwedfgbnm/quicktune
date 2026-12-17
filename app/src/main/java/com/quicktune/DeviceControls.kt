@@ -5,12 +5,31 @@ import android.media.AudioManager
 import android.provider.Settings
 
 /**
- * 真正跟系统打交道的部分：屏幕亮度 / 媒体音量。
+ * 一条音量流的定义：面板底部的图标就是用这个列表生成的。
+ */
+data class VolumeStreamItem(
+    val id: String,
+    /** android.media.AudioManager.STREAM_* */
+    val stream: Int,
+    val iconResId: Int,
+    val nameResId: Int,
+)
+
+/**
+ * 真正跟系统打交道的部分：屏幕亮度 / 各种音量。
  * 全部是本地系统 API，没有任何网络行为。
  */
 object DeviceControls {
 
     const val MAX_BRIGHTNESS = 255
+
+    /** 面板支持切换的 4 条音量流（顺序就是面板图标从左到右的顺序） */
+    val VOLUME_STREAMS = listOf(
+        VolumeStreamItem("media", AudioManager.STREAM_MUSIC, R.drawable.ic_speaker, R.string.panel_volume),
+        VolumeStreamItem("ring", AudioManager.STREAM_RING, R.drawable.ic_bell, R.string.panel_ring),
+        VolumeStreamItem("alarm", AudioManager.STREAM_ALARM, R.drawable.ic_alarm, R.string.panel_alarm),
+        VolumeStreamItem("call", AudioManager.STREAM_VOICE_CALL, R.drawable.ic_phone, R.string.panel_call),
+    )
 
     // ---------- 亮度 ----------
 
@@ -61,6 +80,28 @@ object DeviceControls {
     fun brightnessPercent(value: Int): Int =
         Math.round(value * 100f / MAX_BRIGHTNESS)
 
+    /**
+     * 独立切换系统"自动亮度"开关（v1.5）。只改模式，不动亮度数值。
+     * 没有 WRITE_SETTINGS 权限时返回 false。
+     */
+    fun setAutoBrightness(context: Context, enabled: Boolean): Boolean {
+        if (!Settings.System.canWrite(context)) return false
+        return try {
+            Settings.System.putInt(
+                context.contentResolver,
+                Settings.System.SCREEN_BRIGHTNESS_MODE,
+                if (enabled) {
+                    Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+                } else {
+                    Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+                }
+            )
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     // ---------- 自定义范围（限制型） ----------
 
     /**
@@ -73,9 +114,13 @@ object DeviceControls {
         return if (max > min) intArrayOf(min, max) else intArrayOf(0, MAX_BRIGHTNESS)
     }
 
-    /** 媒体音量可调范围 [min, max]，上限不会超过系统给的档位上限（本机 150） */
-    fun volumeRange(context: Context): IntArray {
-        val systemMax = maxVolume(context).coerceAtLeast(1)
+    /**
+     * 某条音量流的可调范围 [min, max]。
+     * 只有媒体音量会套用设置里的自定义范围；铃声 / 闹钟 / 通话直接用系统给的 0..上限。
+     */
+    fun volumeRange(context: Context, stream: Int = AudioManager.STREAM_MUSIC): IntArray {
+        val systemMax = maxVolume(context, stream).coerceAtLeast(1)
+        if (stream != AudioManager.STREAM_MUSIC) return intArrayOf(0, systemMax)
         val min = Prefs.volumeMin(context).coerceIn(0, systemMax)
         val stored = Prefs.volumeMax(context)
         val max = (if (stored < 0) systemMax else stored).coerceIn(0, systemMax)
@@ -95,38 +140,47 @@ object DeviceControls {
         return (min + (max - min) * p / 100)
     }
 
-    // ---------- 媒体音量 ----------
+    // ---------- 音量（媒体 / 铃声 / 闹钟 / 通话 四条流） ----------
 
     private fun audioManager(context: Context): AudioManager? =
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
-    fun volume(context: Context): Int =
-        audioManager(context)?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+    fun volume(context: Context, stream: Int): Int =
+        audioManager(context)?.getStreamVolume(stream) ?: 0
 
-    fun maxVolume(context: Context): Int =
-        audioManager(context)?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 1
+    fun maxVolume(context: Context, stream: Int): Int =
+        audioManager(context)?.getStreamMaxVolume(stream)?.coerceAtLeast(1) ?: 1
 
-    fun setVolume(context: Context, value: Int): Boolean {
+    fun setVolume(context: Context, stream: Int, value: Int): Boolean {
         val manager = audioManager(context) ?: return false
         return try {
-            val max = maxVolume(context)
-            manager.setStreamVolume(AudioManager.STREAM_MUSIC, value.coerceIn(0, max), 0)
+            val max = maxVolume(context, stream)
+            manager.setStreamVolume(stream, value.coerceIn(0, max), 0)
             true
         } catch (e: Exception) {
+            // 个别流（例如勿扰模式下的铃声）系统会直接拒绝，静默失败
             false
         }
     }
+
+    /** 兼容旧签名：默认操作媒体音量 */
+    fun volume(context: Context): Int = volume(context, AudioManager.STREAM_MUSIC)
+
+    fun maxVolume(context: Context): Int = maxVolume(context, AudioManager.STREAM_MUSIC)
+
+    fun setVolume(context: Context, value: Int): Boolean =
+        setVolume(context, AudioManager.STREAM_MUSIC, value)
 
     /**
      * 让系统把音量条（按音量键时侧边弹出的那个）显示出来，但不改变音量。
      * ADJUST_SAME 表示"方向不变"，配合 FLAG_SHOW_UI 只是把面板刷出来，约 1.5 秒后系统自己收起。
      * 个别 ROM（包括部分 MIUI 版本）可能不响应，调用失败时静默忽略。
      */
-    fun showVolumeUi(context: Context) {
+    fun showVolumeUi(context: Context, stream: Int = AudioManager.STREAM_MUSIC) {
         val manager = audioManager(context) ?: return
         try {
             manager.adjustStreamVolume(
-                AudioManager.STREAM_MUSIC,
+                stream,
                 AudioManager.ADJUST_SAME,
                 AudioManager.FLAG_SHOW_UI
             )

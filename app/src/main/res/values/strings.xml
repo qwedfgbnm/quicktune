@@ -6,6 +6,11 @@
     <!-- 面板 -->
     <string name="panel_brightness">亮度</string>
     <string name="panel_volume">媒体音量</string>
+    <string name="panel_ring">铃声音量</string>
+    <string name="panel_alarm">闹钟音量</string>
+    <string name="panel_call">通话音量</string>
+    <string name="panel_auto">自动</string>
+    <string name="panel_manual">手动</string>
     <string name="panel_tip">点空白处收起</string>
     <string name="action_settings">设置</string>
     <string name="hint_switched_manual">已从自动亮度切换为手动亮度</string>

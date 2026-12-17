@@ -12,25 +12,38 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.ManagedActivityResultLauncher
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -42,23 +55,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.widget.Toast
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.core.content.ContextCompat
 import com.quicktune.ui.theme.QuickTuneTheme
 import kotlinx.coroutines.delay
@@ -73,7 +77,7 @@ class MainActivity : ComponentActivity() {
         /**
          * 兜底时间戳：入口（图标 / 磁贴 / 常驻通知）弹出面板时记录当前时刻（uptimeMillis）。
          * 即使广播没收到（例如进程被回收后任务被还原），2 秒内被还原出来的设置页也会自己关掉。
-         * 面板里点"设置"时会先把它清零，避免误伤正常打开设置页。
+         * 面板里点设置齿轮时会先把它清零，避免误伤正常打开设置页。
          */
         @Volatile
         var panelEntryAt: Long = 0L
@@ -93,10 +97,23 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val showDisclaimer = intent?.getBooleanExtra(EXTRA_SHOW_DISCLAIMER, false) == true
         setContent {
-            QuickTuneTheme {
+            val context = LocalContext.current
+            // v1.5：深色模式可以在设置里自选（只影响设置页，悬浮面板用自己设定的颜色）
+            var themeMode by remember { mutableStateOf(Prefs.themeMode(context)) }
+            val darkTheme = when (themeMode) {
+                Prefs.THEME_DARK -> true
+                Prefs.THEME_LIGHT -> false
+                else -> isSystemInDarkTheme()
+            }
+            QuickTuneTheme(darkTheme = darkTheme) {
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
                     SettingsScreen(
                         showDisclaimerOnStart = showDisclaimer,
+                        themeMode = themeMode,
+                        onThemeModeChange = { mode ->
+                            Prefs.setThemeMode(context, mode)
+                            themeMode = mode
+                        },
                         modifier = Modifier.padding(innerPadding)
                     )
                 }
@@ -156,7 +173,11 @@ private data class UiState(
     val volumeMin: Int = 0,
     val volumeMax: Int = 150,
     val volumeSystemMax: Int = 150,
-)
+    val themeMode: String = Prefs.THEME_DEFAULT,
+) {
+    val grantedCount: Int
+        get() = listOf(overlay, writeSettings, notifications, batteryFree).count { it }
+}
 
 private fun readState(context: Context): UiState {
     val notifications = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -190,6 +211,7 @@ private fun readState(context: Context): UiState {
         volumeMin = DeviceControls.volumeRange(context)[0],
         volumeMax = DeviceControls.volumeRange(context)[1],
         volumeSystemMax = DeviceControls.maxVolume(context).coerceAtLeast(1),
+        themeMode = Prefs.themeMode(context),
     )
 }
 
@@ -208,14 +230,39 @@ private val ANIM_OPTIONS = listOf(
     Triple(Prefs.ANIM_SCALE, "缩放淡入", "面板由小放大并渐显"),
 )
 
+/** 深色模式三选一 */
+private val THEME_OPTIONS = listOf(
+    Triple(Prefs.THEME_SYSTEM, "跟随系统（默认）", "系统是深色就深色，否则浅色"),
+    Triple(Prefs.THEME_LIGHT, "始终浅色", "设置页一直是浅色"),
+    Triple(Prefs.THEME_DARK, "始终深色", "设置页一直是深色"),
+)
+
+/** 设置页的二级页面（v1.5 起：一级是目录，点进去才展开细节） */
+private enum class SettingsPage(val title: String) {
+    MAIN(""),
+    PERMISSIONS("需要的权限"),
+    VOLUME("音量"),
+    APPEARANCE("外观"),
+    RANGE("调节范围"),
+    BEHAVIOR("行为与动画"),
+    THEME("深色模式"),
+    BACKUP("备份与恢复"),
+    ABOUT("关于"),
+}
+
 @Composable
 private fun SettingsScreen(
     showDisclaimerOnStart: Boolean,
+    themeMode: String,
+    onThemeModeChange: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     var state by remember { mutableStateOf(readState(context)) }
     var showDisclaimer by remember { mutableStateOf(showDisclaimerOnStart) }
+    var page by remember { mutableStateOf(SettingsPage.MAIN) }
+    // v1.5.1：目录的滚动位置提到这里保存，从二级页返回时不会跳回顶部
+    val mainScroll = rememberScrollState()
 
     // 权限页会跳到系统设置，回来时状态可能变了，所以在页面存活期间轮询刷新
     LaunchedEffect(Unit) {
@@ -224,6 +271,9 @@ private fun SettingsScreen(
             state = readState(context)
         }
     }
+
+    // 系统返回键：在二级页时回到目录
+    BackHandler(enabled = page != SettingsPage.MAIN) { page = SettingsPage.MAIN }
 
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -281,12 +331,77 @@ private fun SettingsScreen(
         return
     }
 
+    val refresh = { state = readState(context) }
+
+    if (page == SettingsPage.MAIN) {
+        MainPage(
+            context = context,
+            state = state,
+            modifier = modifier,
+            scrollState = mainScroll,
+            onOpen = { page = it },
+        )
+        return
+    }
+
+    // 二级页：统一「← 返回 + 标题」外壳
+    // 每个二级页进来都从顶部开始（换页时把滚动位置归零）
+    val subScroll = rememberScrollState()
+    LaunchedEffect(page) { subScroll.scrollTo(0) }
     Column(
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(subScroll)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { page = SettingsPage.MAIN }) {
+                Text("← 返回", fontSize = 15.sp)
+            }
+            Text(
+                text = page.title,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(start = 4.dp)
+            )
+        }
+        when (page) {
+            SettingsPage.PERMISSIONS -> PermissionsContent(context, state, notificationPermission)
+            SettingsPage.VOLUME -> VolumeContent(context, state, refresh)
+            SettingsPage.APPEARANCE -> AppearanceContent(context, state, refresh)
+            SettingsPage.RANGE -> RangeContent(context, state, refresh)
+            SettingsPage.BEHAVIOR -> BehaviorContent(context, state, refresh)
+            SettingsPage.THEME -> ThemeContent(themeMode, onThemeModeChange)
+            SettingsPage.BACKUP -> BackupContent(
+                onExport = { exportLauncher.launch(Backup.defaultFileName()) },
+                onImport = {
+                    importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                }
+            )
+            SettingsPage.ABOUT -> AboutContent(onShowDisclaimer = { showDisclaimer = true })
+            SettingsPage.MAIN -> Unit
+        }
+    }
+}
+
+// ---------------- 一级目录 ----------------
+
+@Composable
+private fun MainPage(
+    context: Context,
+    state: UiState,
+    modifier: Modifier = Modifier,
+    scrollState: ScrollState,
+    onOpen: (SettingsPage) -> Unit,
+) {
+    val panelColorHex = String.format("#%06X", state.cardColor and 0xFFFFFF)
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(scrollState)
             .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text(
             text = context.getString(R.string.app_name),
@@ -299,481 +414,671 @@ private fun SettingsScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        // ---- 权限 ----
+        // 状态
         Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
+            Row(
                 modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("需要的权限", fontWeight = FontWeight.SemiBold)
-                PermissionRow(
-                    title = "显示在其他应用上层（悬浮窗）",
-                    granted = state.overlay,
-                    subtitle = "弹出滑块必需，没有它就没有界面",
-                    onAction = { openOverlaySettings(context) }
-                )
-                HorizontalDivider()
-                PermissionRow(
-                    title = "修改系统设置",
-                    granted = state.writeSettings,
-                    subtitle = "用来调屏幕亮度；不给的话只能调音量",
-                    onAction = { openWriteSettings(context) }
-                )
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    HorizontalDivider()
-                    PermissionRow(
-                        title = "通知权限",
-                        granted = state.notifications,
-                        subtitle = "显示常驻通知和提示",
-                        onAction = {
-                            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (state.serviceRunning) "常驻服务：运行中" else "常驻服务：未运行",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (state.serviceRunning) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.error
                         }
                     )
-                }
-                HorizontalDivider()
-                PermissionRow(
-                    title = "后台不受限制（电池优化）",
-                    granted = state.batteryFree,
-                    subtitle = "防止系统把常驻服务清掉，保证随时能弹出",
-                    onAction = { requestIgnoreBatteryOptimization(context) }
-                )
-            }
-        }
-
-        // ---- 行为设置 ----
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text("设置", fontWeight = FontWeight.SemiBold)
-                ToggleRow(
-                    title = "开机自启动 / 后台常驻",
-                    subtitle = "关掉后：重启手机不再自动恢复，面板收起后服务也不再驻留",
-                    checked = state.autoStart,
-                    onCheckedChange = { checked ->
-                        Prefs.setAutoStart(context, checked)
-                        if (checked) {
-                            PanelService.startResident(context)
-                        } else {
-                            PanelService.stop(context)
-                        }
-                        state = readState(context)
-                    }
-                )
-                HorizontalDivider()
-                ToggleRow(
-                    title = "松手后自动收起",
-                    subtitle = "开着：滑块松手就消失；关掉：需要点一下滑块外的空白处才消失",
-                    checked = state.autoHide,
-                    onCheckedChange = { checked ->
-                        Prefs.setAutoHideOnRelease(context, checked)
-                        state = readState(context)
-                    }
-                )
-            }
-        }
-
-        // ---- 外观 ----
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text("外观", fontWeight = FontWeight.SemiBold)
-
-                // v1.3：透明度改成 0..255 的 alpha，右侧数字按钮可精确输入
-                NumberFieldSlider(
-                    title = "蒙层不透明度（0–255）",
-                    value = state.dimAlpha,
-                    range = 0..255,
-                    note = "0 = 完全透明（等于没有遮罩），255 = 纯黑遮住整屏",
-                    onChange = { v ->
-                        Prefs.setDimAlpha(context, v)
-                        state = readState(context)
-                    }
-                )
-
-                Text("面板颜色", fontSize = 15.sp)
-                ColorPalette(
-                    selected = state.cardColor,
-                    onPick = { color ->
-                        Prefs.setCardColor(context, color)
-                        state = readState(context)
-                    }
-                )
-                HexColorField(
-                    rgb = state.cardColor,
-                    onApply = { rgb ->
-                        Prefs.setCardColor(context, rgb)
-                        state = readState(context)
-                    }
-                )
-
-                NumberFieldSlider(
-                    title = "面板不透明度（0–255）",
-                    value = state.cardAlpha,
-                    range = 0..255,
-                    note = "0 = 面板看不见（只剩滑块），255 = 完全不透明",
-                    onChange = { v ->
-                        Prefs.setCardAlpha(context, v)
-                        state = readState(context)
-                    }
-                )
-
-                HorizontalDivider()
-
-                Text("滑块颜色", fontSize = 15.sp)
-                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = if (state.sliderColor < 0) {
-                            "当前：跟随面板（浅色面板自动用深蓝，深色面板用亮蓝）"
+                        text = if (state.overlay) {
+                            "悬浮窗权限已授予，随时可弹出滑块"
                         } else {
-                            String.format("#%06X", state.sliderColor and 0xFFFFFF)
+                            "还没给悬浮窗权限，点了也不会弹出面板"
                         },
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(
-                        onClick = {
-                            if (state.sliderColor < 0) {
-                                Prefs.setSliderColor(context, 0x4FC3F7)
-                            } else {
-                                Prefs.setSliderAuto(context)
-                            }
-                            state = readState(context)
-                        }
-                    ) {
-                        Text(if (state.sliderColor < 0) "改为自选" else "改回自动")
-                    }
-                }
-                if (state.sliderColor >= 0) {
-                    ColorPalette(
-                        selected = state.sliderColor and 0xFFFFFF,
-                        onPick = { color ->
-                            Prefs.setSliderColor(context, color)
-                            state = readState(context)
-                        }
-                    )
-                    HexColorField(
-                        rgb = state.sliderColor and 0xFFFFFF,
-                        onApply = { rgb ->
-                            Prefs.setSliderColor(context, rgb)
-                            state = readState(context)
-                        }
-                    )
-                }
-
-                HorizontalDivider()
-
-                ToggleRow(
-                    title = "手动设置底部留白",
-                    subtitle = "关着 = 自动：系统导航栏高度 + 10dp 余量（你这台约 120px）；" +
-                        "打开后下面的数值就是面板底边到屏幕底边的最终距离",
-                    checked = !state.bottomGapAuto,
-                    onCheckedChange = { manual ->
-                        Prefs.setBottomGapAuto(context, !manual)
-                        state = readState(context)
-                    }
-                )
-                if (!state.bottomGapAuto) {
-                    val density = context.resources.displayMetrics.density
-                    NumberFieldSlider(
-                        title = "底边距离（px）",
-                        value = state.bottomGapPx,
-                        range = 0..Prefs.MAX_BOTTOM_GAP_PX,
-                        note = "= ${"%.1f".format(state.bottomGapPx / density)} dp（你的导航栏高 60px，填 60 就正好停在小白条上沿）",
-                        onChange = { v ->
-                            Prefs.setBottomGapPx(context, v)
-                            state = readState(context)
-                        }
-                    )
-                }
-
-                HorizontalDivider()
-
-                // v1.4：数值显示三选一（不显示 / 百分比 / 原始数值）
-                Text("数值显示", fontSize = 15.sp)
-                VALUE_OPTIONS.forEach { (mode, label, desc) ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                Prefs.setValueMode(context, mode)
-                                state = readState(context)
-                            }
-                            .padding(vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(
-                            selected = state.valueMode == mode,
-                            onClick = {
-                                Prefs.setValueMode(context, mode)
-                                state = readState(context)
-                            }
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(label, fontSize = 15.sp)
-                            Text(
-                                text = desc,
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-                HorizontalDivider()
-                ToggleRow(
-                    title = "显示文字标签",
-                    subtitle = "亮度 / 媒体音量 两行文字（默认关闭，改用图标显示）",
-                    checked = state.showLabels,
-                    onCheckedChange = { checked ->
-                        Prefs.setShowLabels(context, checked)
-                        state = readState(context)
-                    }
-                )
-                HorizontalDivider()
-                ToggleRow(
-                    title = "显示滑块图标",
-                    subtitle = "滑块左端的太阳 / 喇叭图标；关掉后轨道里不再保留图标位置",
-                    checked = state.showIcons,
-                    onCheckedChange = { checked ->
-                        Prefs.setShowIcons(context, checked)
-                        state = readState(context)
-                    }
-                )
-                HorizontalDivider()
-                ToggleRow(
-                    title = "调音量时显示系统音量条",
-                    subtitle = "拖动音量滑块时，把系统那个从侧边弹出的音量条一起显示出来（个别系统可能不响应）",
-                    checked = state.showSystemVolumeUi,
-                    onCheckedChange = { checked ->
-                        Prefs.setShowSystemVolumeUi(context, checked)
-                        state = readState(context)
-                    }
-                )
-            }
-        }
-
-        // ---- 调节范围（限制型） ----
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text("调节范围（限制型）", fontWeight = FontWeight.SemiBold)
-                Text(
-                    text = "滑块最左 / 最右就是你这里的两个数，超出范围的值写不进系统，" +
-                        "外链（quicktune://）也一样受限。注意：最小值大于 0 时会调不到最暗 / 完全静音。",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = "你这台机器的系统上限：亮度 0–255，媒体音量 0–${state.volumeSystemMax} 档（自动读取）",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                NumberFieldSlider(
-                    title = "亮度最小值",
-                    value = state.brightnessMin,
-                    range = 0..maxOf(0, state.brightnessMax - 1),
-                    onChange = { v ->
-                        Prefs.setBrightnessMin(context, v.coerceAtMost(state.brightnessMax - 1))
-                        state = readState(context)
-                    }
-                )
-                NumberFieldSlider(
-                    title = "亮度最大值",
-                    value = state.brightnessMax,
-                    range = (state.brightnessMin + 1).coerceAtMost(255)..255,
-                    onChange = { v ->
-                        Prefs.setBrightnessMax(context, v.coerceAtLeast(state.brightnessMin + 1))
-                        state = readState(context)
-                    }
-                )
-
-                HorizontalDivider()
-
-                NumberFieldSlider(
-                    title = "音量最小值",
-                    value = state.volumeMin,
-                    range = 0..maxOf(0, state.volumeMax - 1),
-                    onChange = { v ->
-                        Prefs.setVolumeMin(context, v.coerceAtMost(state.volumeMax - 1))
-                        state = readState(context)
-                    }
-                )
-                NumberFieldSlider(
-                    title = "音量最大值",
-                    value = state.volumeMax,
-                    range = (state.volumeMin + 1).coerceAtMost(state.volumeSystemMax)..state.volumeSystemMax,
-                    onChange = { v ->
-                        Prefs.setVolumeMax(context, v.coerceAtLeast(state.volumeMin + 1))
-                        state = readState(context)
-                    }
-                )
-            }
-        }
-
-        // ---- 过渡动画 ----
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text("弹出动画", fontWeight = FontWeight.SemiBold)
-                Text(
-                    text = "面板出现和收起时的过渡效果（系统关了动画时会自动降级为淡入淡出）",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                ANIM_OPTIONS.forEach { (mode, label, desc) ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                Prefs.setAnimMode(context, mode)
-                                state = readState(context)
-                            }
-                            .padding(vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(
-                            selected = state.animMode == mode,
-                            onClick = {
-                                Prefs.setAnimMode(context, mode)
-                                state = readState(context)
-                            }
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(label, fontSize = 15.sp)
-                            Text(
-                                text = desc,
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // ---- 备份与恢复 ----
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text("备份与恢复", fontWeight = FontWeight.SemiBold)
-                Text(
-                    text = "导出成一个 JSON 文件，导出时可以自己挑目录和文件名；恢复时选中那个文件即可。" +
-                        "只恢复设置项，不会改动当前的亮度 / 音量。",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedButton(onClick = { exportLauncher.launch(Backup.defaultFileName()) }) {
-                        Text("导出备份")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                        }
-                    ) {
-                        Text("从备份恢复")
-                    }
-                }
-            }
-        }
-
-        // ---- 状态 ----
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text("状态", fontWeight = FontWeight.SemiBold)
-                Text(
-                    text = if (state.serviceRunning) "常驻服务：运行中" else "常驻服务：未运行",
-                    fontSize = 14.sp,
-                    color = if (state.serviceRunning) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.error
-                    }
-                )
-                Button(onClick = { PanelService.show(context) }) {
-                    Text("立即弹出一次滑块")
-                }
-                if (!state.overlay) {
-                    Text(
-                        text = "还没有给悬浮窗权限，点了也不会弹出面板。",
                         fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.error
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+                OutlinedButton(onClick = { PanelService.show(context) }) {
+                    Text("弹一次")
                 }
             }
         }
 
-        // ---- 关于 ----
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text("关于", fontWeight = FontWeight.SemiBold)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showDisclaimer = true },
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("免责声明", fontSize = 15.sp)
-                        Text(
-                            text = Disclaimer.SUMMARY,
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Text(
-                        text = "查看全部",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                HorizontalDivider()
-                Text(
-                    text = "版本 v${Disclaimer.VERSION} · 代码由 AI 生成（Operit / deepseek-v4-flash），未经人工逐行审阅",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-
-        // ---- 最底部：GitHub 项目主页 ----
-        Text(
-            text = "项目主页（GitHub）",
-            fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+        NavRow(
+            title = "需要的权限",
+            subtitle = "${state.grantedCount}/4 已授权（悬浮窗 · 修改系统设置 · 通知 · 电池优化）",
+            onClick = { onOpen(SettingsPage.PERMISSIONS) }
         )
-        Text(
-            text = Disclaimer.GITHUB_URL,
-            fontSize = 14.sp,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { openUrl(context, Disclaimer.GITHUB_URL) }
+        NavRow(
+            title = "音量",
+            subtitle = "媒体 / 铃声 / 闹钟 / 通话 —— 面板上点图标切换；系统音量条开关",
+            onClick = { onOpen(SettingsPage.VOLUME) }
+        )
+        NavRow(
+            title = "外观",
+            subtitle = "蒙层 ${state.dimAlpha} · 面板 $panelColorHex · 滑块 / 图标 / 数值显示 / 底部留白",
+            onClick = { onOpen(SettingsPage.APPEARANCE) }
+        )
+        NavRow(
+            title = "调节范围",
+            subtitle = "亮度 ${state.brightnessMin}–${state.brightnessMax} · 媒体音量 ${state.volumeMin}–${state.volumeMax}",
+            onClick = { onOpen(SettingsPage.RANGE) }
+        )
+        NavRow(
+            title = "行为与动画",
+            subtitle = "开机自启动 / 松手收起 / 弹出动画（${animModeLabel(state.animMode)}）",
+            onClick = { onOpen(SettingsPage.BEHAVIOR) }
+        )
+        NavRow(
+            title = "深色模式",
+            subtitle = themeModeLabel(state.themeMode) + "（只影响设置页）",
+            onClick = { onOpen(SettingsPage.THEME) }
+        )
+        NavRow(
+            title = "备份与恢复",
+            subtitle = "导出 / 导入 JSON，只恢复设置项",
+            onClick = { onOpen(SettingsPage.BACKUP) }
+        )
+        NavRow(
+            title = "关于",
+            subtitle = "免责声明 · 版本 v${Disclaimer.VERSION} · GitHub 项目主页",
+            onClick = { onOpen(SettingsPage.ABOUT) }
         )
         Text(
             text = context.getString(R.string.settings_footer),
             fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp)
         )
     }
 }
+
+private fun animModeLabel(mode: String): String =
+    ANIM_OPTIONS.firstOrNull { it.first == mode }?.second ?: mode
+
+private fun themeModeLabel(mode: String): String =
+    THEME_OPTIONS.firstOrNull { it.first == mode }?.second ?: mode
+
+/** 一级目录里的条目：标题 + 副标题 + › */
+@Composable
+private fun NavRow(title: String, subtitle: String, onClick: () -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    text = subtitle,
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Text(
+                text = "›",
+                fontSize = 22.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+// ---------------- 二级页内容 ----------------
+
+@Composable
+private fun PermissionsContent(
+    context: Context,
+    state: UiState,
+    notificationPermission: ManagedActivityResultLauncher<String, Boolean>,
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            PermissionRow(
+                title = "显示在其他应用上层（悬浮窗）",
+                granted = state.overlay,
+                subtitle = "弹出滑块必需，没有它就没有界面",
+                onAction = { openOverlaySettings(context) }
+            )
+            HorizontalDivider()
+            PermissionRow(
+                title = "修改系统设置",
+                granted = state.writeSettings,
+                subtitle = "用来调屏幕亮度 / 自动亮度开关；不给的话只能调音量",
+                onAction = { openWriteSettings(context) }
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                HorizontalDivider()
+                PermissionRow(
+                    title = "通知权限",
+                    granted = state.notifications,
+                    subtitle = "显示常驻通知和提示",
+                    onAction = {
+                        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                )
+            }
+            HorizontalDivider()
+            PermissionRow(
+                title = "后台不受限制（电池优化）",
+                granted = state.batteryFree,
+                subtitle = "防止系统把常驻服务清掉，保证随时能弹出",
+                onAction = { requestIgnoreBatteryOptimization(context) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun VolumeContent(context: Context, state: UiState, refresh: () -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("面板里的音量图标", fontWeight = FontWeight.SemiBold)
+            Text(
+                text = "面板上那条音量滑块上方有 4 个图标：媒体（喇叭）/ 铃声（铃铛）/ " +
+                    "闹钟 / 通话。点哪个图标就切到哪条流，滑块与数值都跟着换。",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "每条流的上限由系统决定（本机媒体 0–${state.volumeSystemMax} 档）。" +
+                    "「调节范围」里的音量上下限只作用于媒体音量，其余三条流固定 0–系统上限。",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "注意：铃声流在勿扰模式下可能被系统拒绝写入；部分 ROM 把铃声调到 0 会顺带切到静音 / 振动。" +
+                    "通话流在没通话时写入的是「预设值」，来电时才生效。",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ToggleRow(
+                title = "调音量时显示系统音量条",
+                subtitle = "拖动音量滑块时，把系统那个从侧边弹出的音量条一起显示出来（个别系统可能不响应）",
+                checked = state.showSystemVolumeUi,
+                onCheckedChange = { checked ->
+                    Prefs.setShowSystemVolumeUi(context, checked)
+                    refresh()
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun AppearanceContent(context: Context, state: UiState, refresh: () -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text("蒙层与面板", fontWeight = FontWeight.SemiBold)
+
+            NumberFieldSlider(
+                title = "蒙层不透明度（0–255）",
+                value = state.dimAlpha,
+                range = 0..255,
+                note = "0 = 完全透明（等于没有遮罩），255 = 纯黑遮住整屏",
+                onChange = { v ->
+                    Prefs.setDimAlpha(context, v)
+                    refresh()
+                }
+            )
+
+            Text("面板颜色", fontSize = 15.sp)
+            ColorPalette(
+                selected = state.cardColor,
+                onPick = { color ->
+                    Prefs.setCardColor(context, color)
+                    refresh()
+                }
+            )
+            HexColorField(
+                rgb = state.cardColor,
+                onApply = { rgb ->
+                    Prefs.setCardColor(context, rgb)
+                    refresh()
+                }
+            )
+
+            NumberFieldSlider(
+                title = "面板不透明度（0–255）",
+                value = state.cardAlpha,
+                range = 0..255,
+                note = "0 = 面板看不见（只剩滑块），255 = 完全不透明",
+                onChange = { v ->
+                    Prefs.setCardAlpha(context, v)
+                    refresh()
+                }
+            )
+        }
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text("滑块", fontWeight = FontWeight.SemiBold)
+
+            Text("滑块颜色", fontSize = 15.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = if (state.sliderColor < 0) {
+                        "当前：跟随面板（浅色面板自动用深蓝，深色面板用亮蓝）"
+                    } else {
+                        String.format("#%06X", state.sliderColor and 0xFFFFFF)
+                    },
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = {
+                        if (state.sliderColor < 0) {
+                            Prefs.setSliderColor(context, 0x4FC3F7)
+                        } else {
+                            Prefs.setSliderAuto(context)
+                        }
+                        refresh()
+                    }
+                ) {
+                    Text(if (state.sliderColor < 0) "改为自选" else "改回自动")
+                }
+            }
+            if (state.sliderColor >= 0) {
+                ColorPalette(
+                    selected = state.sliderColor and 0xFFFFFF,
+                    onPick = { color ->
+                        Prefs.setSliderColor(context, color)
+                        refresh()
+                    }
+                )
+                HexColorField(
+                    rgb = state.sliderColor and 0xFFFFFF,
+                    onApply = { rgb ->
+                        Prefs.setSliderColor(context, rgb)
+                        refresh()
+                    }
+                )
+            }
+
+            HorizontalDivider()
+
+            ToggleRow(
+                title = "显示滑块图标",
+                subtitle = "滑块左端的太阳 / 喇叭图标；关掉后轨道里不再保留图标位置",
+                checked = state.showIcons,
+                onCheckedChange = { checked ->
+                    Prefs.setShowIcons(context, checked)
+                    refresh()
+                }
+            )
+            HorizontalDivider()
+            ToggleRow(
+                title = "显示文字标签",
+                subtitle = "亮度 / 媒体音量 两行文字（默认关闭，改用图标显示）",
+                checked = state.showLabels,
+                onCheckedChange = { checked ->
+                    Prefs.setShowLabels(context, checked)
+                    refresh()
+                }
+            )
+        }
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text("数值显示", fontWeight = FontWeight.SemiBold)
+            VALUE_OPTIONS.forEach { (mode, label, desc) ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            Prefs.setValueMode(context, mode)
+                            refresh()
+                        }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(
+                        selected = state.valueMode == mode,
+                        onClick = {
+                            Prefs.setValueMode(context, mode)
+                            refresh()
+                        }
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(label, fontSize = 15.sp)
+                        Text(
+                            text = desc,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text("位置", fontWeight = FontWeight.SemiBold)
+            ToggleRow(
+                title = "手动设置底部留白",
+                subtitle = "关着 = 自动：系统导航栏高度 + 10dp 余量（你这台约 120px）；" +
+                    "打开后下面的数值就是面板底边到屏幕底边的最终距离",
+                checked = !state.bottomGapAuto,
+                onCheckedChange = { manual ->
+                    Prefs.setBottomGapAuto(context, !manual)
+                    refresh()
+                }
+            )
+            if (!state.bottomGapAuto) {
+                val density = context.resources.displayMetrics.density
+                NumberFieldSlider(
+                    title = "底边距离（px）",
+                    value = state.bottomGapPx,
+                    range = 0..Prefs.MAX_BOTTOM_GAP_PX,
+                    note = "= ${"%.1f".format(state.bottomGapPx / density)} dp（你的导航栏高 60px，填 60 就正好停在小白条上沿）",
+                    onChange = { v ->
+                        Prefs.setBottomGapPx(context, v)
+                        refresh()
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RangeContent(context: Context, state: UiState, refresh: () -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text("亮度", fontWeight = FontWeight.SemiBold)
+            Text(
+                text = "滑块最左 / 最右就是你这里的两个数，超出范围的值写不进系统，" +
+                    "外链（quicktune://）也一样受限。注意：最小值大于 0 时会调不到最暗。",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            NumberFieldSlider(
+                title = "亮度最小值",
+                value = state.brightnessMin,
+                range = 0..maxOf(0, state.brightnessMax - 1),
+                onChange = { v ->
+                    Prefs.setBrightnessMin(context, v.coerceAtMost(state.brightnessMax - 1))
+                    refresh()
+                }
+            )
+            NumberFieldSlider(
+                title = "亮度最大值",
+                value = state.brightnessMax,
+                range = (state.brightnessMin + 1).coerceAtMost(255)..255,
+                onChange = { v ->
+                    Prefs.setBrightnessMax(context, v.coerceAtLeast(state.brightnessMin + 1))
+                    refresh()
+                }
+            )
+        }
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text("媒体音量", fontWeight = FontWeight.SemiBold)
+            Text(
+                text = "系统上限 0–${state.volumeSystemMax} 档（自动读取）。这里的范围只作用于媒体音量，" +
+                    "铃声 / 闹钟 / 通话固定是 0–系统上限。最小值大于 0 时会调不到完全静音。",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            NumberFieldSlider(
+                title = "音量最小值",
+                value = state.volumeMin,
+                range = 0..maxOf(0, state.volumeMax - 1),
+                onChange = { v ->
+                    Prefs.setVolumeMin(context, v.coerceAtMost(state.volumeMax - 1))
+                    refresh()
+                }
+            )
+            NumberFieldSlider(
+                title = "音量最大值",
+                value = state.volumeMax,
+                range = (state.volumeMin + 1).coerceAtMost(state.volumeSystemMax)..state.volumeSystemMax,
+                onChange = { v ->
+                    Prefs.setVolumeMax(context, v.coerceAtLeast(state.volumeMin + 1))
+                    refresh()
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun BehaviorContent(context: Context, state: UiState, refresh: () -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text("行为", fontWeight = FontWeight.SemiBold)
+            ToggleRow(
+                title = "开机自启动 / 后台常驻",
+                subtitle = "关掉后：重启手机不再自动恢复，面板收起后服务也不再驻留",
+                checked = state.autoStart,
+                onCheckedChange = { checked ->
+                    Prefs.setAutoStart(context, checked)
+                    if (checked) {
+                        PanelService.startResident(context)
+                    } else {
+                        PanelService.stop(context)
+                    }
+                    refresh()
+                }
+            )
+            HorizontalDivider()
+            ToggleRow(
+                title = "松手后自动收起",
+                subtitle = "开着：滑块松手就消失；关掉：需要点一下滑块外的空白处才消失",
+                checked = state.autoHide,
+                onCheckedChange = { checked ->
+                    Prefs.setAutoHideOnRelease(context, checked)
+                    refresh()
+                }
+            )
+        }
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text("弹出动画", fontWeight = FontWeight.SemiBold)
+            Text(
+                text = "面板出现和收起时的过渡效果（系统关了动画时会自动降级为淡入淡出）",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            ANIM_OPTIONS.forEach { (mode, label, desc) ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            Prefs.setAnimMode(context, mode)
+                            refresh()
+                        }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(
+                        selected = state.animMode == mode,
+                        onClick = {
+                            Prefs.setAnimMode(context, mode)
+                            refresh()
+                        }
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(label, fontSize = 15.sp)
+                        Text(
+                            text = desc,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemeContent(themeMode: String, onThemeModeChange: (String) -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = "只影响设置页的深浅色。悬浮面板的颜色在「外观」里单独设置，不受这里影响。",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            THEME_OPTIONS.forEach { (mode, label, desc) ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onThemeModeChange(mode) }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(
+                        selected = themeMode == mode,
+                        onClick = { onThemeModeChange(mode) }
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(label, fontSize = 15.sp)
+                        Text(
+                            text = desc,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BackupContent(onExport: () -> Unit, onImport: () -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "导出成一个 JSON 文件，导出时可以自己挑目录和文件名；恢复时选中那个文件即可。" +
+                    "只恢复设置项，不会改动当前的亮度 / 音量。",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedButton(onClick = onExport) {
+                    Text("导出备份")
+                }
+                OutlinedButton(onClick = onImport) {
+                    Text("从备份恢复")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AboutContent(onShowDisclaimer: () -> Unit) {
+    val context = LocalContext.current
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onShowDisclaimer),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("免责声明", fontSize = 15.sp)
+                    Text(
+                        text = Disclaimer.SUMMARY,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    text = "查看全部",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            HorizontalDivider()
+            Text(
+                text = "版本 v${Disclaimer.VERSION} · 代码由 AI 生成（Operit / deepseek-v4-flash），未经人工逐行审阅",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            HorizontalDivider()
+            Text(
+                text = "项目主页（GitHub）",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = Disclaimer.GITHUB_URL,
+                fontSize = 14.sp,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { openUrl(context, Disclaimer.GITHUB_URL) }
+            )
+        }
+    }
+}
+
+// ---------------- 公共组件 ----------------
 
 @Composable
 private fun DisclaimerPage(
@@ -848,7 +1153,6 @@ private fun PermissionRow(
 
 /**
  * 滑块 + 右侧"数字按钮"：点按钮会展开一个输入框，可以精确敲数值（越界自动夹回）。
- * v1.3 的透明度 / 底部留白 / 亮度音量范围都用它。
  */
 @Composable
 private fun NumberFieldSlider(

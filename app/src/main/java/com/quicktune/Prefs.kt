@@ -47,6 +47,9 @@ object Prefs {
     /** 调音量时是否顺带把系统音量条显示出来 */
     private const val KEY_SYSTEM_VOLUME_UI = "system_volume_ui"
 
+    /** 设置页的深色模式：跟随系统 / 浅色 / 深色 */
+    private const val KEY_THEME_MODE = "theme_mode"
+
     /** 蒙层（整屏黑幕）默认 alpha 0..255（旧版 70% → 179） */
     const val DEFAULT_DIM_ALPHA = 179
 
@@ -88,6 +91,14 @@ object Prefs {
     const val VALUE_DEFAULT = VALUE_PERCENT
 
     val ALL_VALUE_MODES = listOf(VALUE_NONE, VALUE_PERCENT, VALUE_NUMBER)
+
+    /** 设置页主题：跟随系统 / 始终浅色 / 始终深色 */
+    const val THEME_SYSTEM = "system"
+    const val THEME_LIGHT = "light"
+    const val THEME_DARK = "dark"
+    const val THEME_DEFAULT = THEME_SYSTEM
+
+    val ALL_THEME_MODES = listOf(THEME_SYSTEM, THEME_LIGHT, THEME_DARK)
 
     private fun sp(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -267,6 +278,16 @@ object Prefs {
 
     fun setShowSystemVolumeUi(context: Context, value: Boolean) {
         sp(context).edit().putBoolean(KEY_SYSTEM_VOLUME_UI, value).apply()
+    }
+
+    /** 设置页深色模式（只影响设置页；悬浮面板用自己设定的颜色，不受影响） */
+    fun themeMode(context: Context): String {
+        val stored = sp(context).getString(KEY_THEME_MODE, THEME_DEFAULT)
+        return if (stored != null && stored in ALL_THEME_MODES) stored else THEME_DEFAULT
+    }
+
+    fun setThemeMode(context: Context, mode: String) {
+        sp(context).edit().putString(KEY_THEME_MODE, mode).apply()
     }
 
     /** 是否显示"亮度 / 媒体音量"文字标签（默认不显示，改用图标） */

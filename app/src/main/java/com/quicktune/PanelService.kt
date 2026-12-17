@@ -7,7 +7,10 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -237,6 +240,36 @@ class PanelService : Service() {
                 Prefs.setLastBrightness(this, value)
             }
         }
+
+        // v1.5：自动亮度独立开关（只切模式，不改亮度数值）
+        fun renderAutoButton() {
+            val on = DeviceControls.isAutoBrightness(this)
+            views.autoBrightnessButton.text =
+                getString(if (on) R.string.panel_auto else R.string.panel_manual)
+            views.autoBrightnessButton.setTextColor(if (on) views.accentColor else views.idleColor)
+            val density = resources.displayMetrics.density
+            val idleStroke = (views.idleColor and 0xFFFFFF) or (0x33 shl 24)
+            views.autoBrightnessButton.background = GradientDrawable().apply {
+                cornerRadius = 9 * density
+                setColor(
+                    if (on) {
+                        (0x30 shl 24) or (views.accentColor and 0xFFFFFF)
+                    } else {
+                        0x00000000
+                    }
+                )
+                setStroke((1 * density).toInt().coerceAtLeast(1), if (on) views.accentColor else idleStroke)
+            }
+        }
+        renderAutoButton()
+        views.autoBrightnessButton.isEnabled = writable
+        views.autoBrightnessButton.alpha = if (writable) 1f else 0.4f
+        views.autoBrightnessButton.setOnClickListener {
+            if (!writable) return@setOnClickListener
+            DeviceControls.setAutoBrightness(this, !DeviceControls.isAutoBrightness(this))
+            renderAutoButton()
+        }
+
         views.brightnessBar.onStartTracking = {
             if (DeviceControls.canWriteSystemSettings(this)) {
                 // 系统正开着"自动亮度"时，一拖动就切手动，并给一次提示
@@ -246,30 +279,62 @@ class PanelService : Service() {
             }
         }
         views.brightnessBar.onStopTracking = {
+            // 拖完可能已经从自动切成了手动，按钮文字跟着更新
+            renderAutoButton()
             scheduleAutoHide()
         }
 
-        // 音量滑块（只调媒体音量）：范围同样来自设置（本机系统上限 150 档）
-        val vMin = DeviceControls.volumeRange(this)[0]
-        val vMax = DeviceControls.volumeRange(this)[1]
-        views.volumeBar.maxProgress = vMax - vMin
-        views.volumeBar.progress = DeviceControls.volume(this).coerceIn(vMin, vMax) - vMin
-        views.volumePercent.text =
-            formatValue(valueMode, views.volumeBar.progress + vMin, vMin, vMax)
+        // 音量：4 条流（媒体 / 铃声 / 闹钟 / 通话），点上方图标切换，面板只放一条音量滑块
         val systemVolumeUi = Prefs.showSystemVolumeUi(this)
+        var streamIndex = 0
+
+        fun renderStreamTints() {
+            views.streamButtons.forEachIndexed { index, icon ->
+                icon.imageTintList = ColorStateList.valueOf(
+                    if (index == streamIndex) views.accentColor else views.idleColor
+                )
+            }
+        }
+
+        fun bindStream(index: Int) {
+            streamIndex = index.coerceIn(0, DeviceControls.VOLUME_STREAMS.lastIndex)
+            val item = DeviceControls.VOLUME_STREAMS[streamIndex]
+            val range = DeviceControls.volumeRange(this, item.stream)
+            val vMin = range[0]
+            val vMax = range[1]
+            views.volumeBar.maxProgress = (vMax - vMin).coerceAtLeast(1)
+            views.volumeBar.progress = DeviceControls.volume(this, item.stream).coerceIn(vMin, vMax) - vMin
+            views.volumePercent.text =
+                formatValue(valueMode, views.volumeBar.progress + vMin, vMin, vMax)
+            views.volumeTitle.text = getString(item.nameResId)
+            views.volumeBar.contentDescription = getString(item.nameResId)
+            renderStreamTints()
+        }
+
         views.volumeBar.onProgressChanged = { progress ->
+            val item = DeviceControls.VOLUME_STREAMS[streamIndex]
+            val range = DeviceControls.volumeRange(this, item.stream)
+            val vMin = range[0]
+            val vMax = range[1]
             val value = (progress + vMin).coerceIn(vMin, vMax)
             views.volumePercent.text = formatValue(valueMode, value, vMin, vMax)
-            if (DeviceControls.setVolume(this, value)) {
-                Prefs.setLastVolume(this, value)
+            if (DeviceControls.setVolume(this, item.stream, value)) {
+                // 只有媒体音量记到"上次值"里（铃声/闹钟/通话不参与备份的 lastValues）
+                if (item.stream == AudioManager.STREAM_MUSIC) {
+                    Prefs.setLastVolume(this, value)
+                }
             }
             // 设置里打开了"调音量时显示系统音量条"：顺手把系统那条刷出来
-            if (systemVolumeUi) DeviceControls.showVolumeUi(this)
+            if (systemVolumeUi) DeviceControls.showVolumeUi(this, item.stream)
         }
         views.volumeBar.onStartTracking = { }
         views.volumeBar.onStopTracking = {
             scheduleAutoHide()
         }
+        views.streamButtons.forEachIndexed { index, icon ->
+            icon.setOnClickListener { bindStream(index) }
+        }
+        bindStream(0)
 
         // 点面板外面（蒙层）就退出
         views.root.setOnTouchListener { _, event ->

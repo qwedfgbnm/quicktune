@@ -18,8 +18,9 @@ object Backup {
     /**
      * v2（App 1.3 起）：透明度改成 0..255 的 alpha，并加入滑块颜色 / 底部留白 / 调节范围。
      * v3（App 1.4 起）：数值显示改成三选一（valueMode），并加入图标开关、系统音量条开关。
+     * v4（App 1.5 起）：加入设置页深色模式 themeMode。
      */
-    const val FORMAT_VERSION = 3
+    const val FORMAT_VERSION = 4
 
     fun defaultFileName(): String {
         val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
@@ -40,6 +41,7 @@ object Backup {
             put("showLabels", Prefs.showLabels(context))
             put("showIcons", Prefs.showIcons(context))
             put("showSystemVolumeUi", Prefs.showSystemVolumeUi(context))
+            put("themeMode", Prefs.themeMode(context))
             val slider = Prefs.sliderColor(context)
             put(
                 "sliderColor",
@@ -120,6 +122,10 @@ object Backup {
             }
             if (settings.has("showSystemVolumeUi")) {
                 Prefs.setShowSystemVolumeUi(context, settings.optBoolean("showSystemVolumeUi", false))
+            }
+            val storedTheme = settings.optString("themeMode", "")
+            if (storedTheme.isNotEmpty() && storedTheme in Prefs.ALL_THEME_MODES) {
+                Prefs.setThemeMode(context, storedTheme)
             }
             if (settings.has("sliderColor")) {
                 val hex = settings.optString("sliderColor", "")

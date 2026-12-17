@@ -21,13 +21,20 @@ class PanelViews(
     val brightnessTitle: TextView,
     val brightnessPercent: TextView,
     val brightnessHint: TextView,
+    /** 自动亮度开关（小按钮：自动 / 手动） */
+    val autoBrightnessButton: TextView,
     val volumeBar: CapsuleSeekBar,
     val volumeTitle: TextView,
     val volumePercent: TextView,
+    /** 4 个音量流图标：媒体 / 铃声 / 闹钟 / 通话 */
+    val streamButtons: List<ImageView>,
     val settingsButton: ImageView,
     internal val bottomGapPx: Int,
     /** 面板底边离屏幕底边要保持的距离（像素），用来避让手势导航条 */
     val bottomGuardPx: Int,
+    /** 高亮色 / 普通色，用于切换自动亮度按钮和音量流图标的选中态 */
+    val accentColor: Int,
+    val idleColor: Int,
 )
 
 object PanelLayout {
@@ -110,13 +117,40 @@ object PanelLayout {
             textSize = 14f
             visibility = if (showValue) View.VISIBLE else View.INVISIBLE
         }
+        // v1.5：自动亮度开关，独立于亮度滑块（只切"自动 / 手动"模式，不改亮度数值）
+        val autoOn = DeviceControls.isAutoBrightness(context)
+        val autoBrightnessButton = TextView(context).apply {
+            text = context.getString(if (autoOn) R.string.panel_auto else R.string.panel_manual)
+            textSize = 13f
+            isClickable = true
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(9).toFloat()
+                setColor(if (autoOn) ((0x30 shl 24) or (accentText and 0xFFFFFF)) else 0x00000000)
+                setStroke(dp(1), if (autoOn) accentText else idleStrokeColor(lightBg))
+            }
+            setTextColor(if (autoOn) accentText else dimText)
+        }
+
         val brightnessRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(
                 brightnessTitle,
-                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
             )
+            addView(
+                autoBrightnessButton,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+            addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
             addView(
                 brightnessPercent,
                 LinearLayout.LayoutParams(
@@ -157,13 +191,33 @@ object PanelLayout {
             textSize = 14f
             visibility = if (showValue) View.VISIBLE else View.INVISIBLE
         }
+        // v1.5：这一行放 4 个音量流图标（媒体 / 铃声 / 闹钟 / 通话），点哪个就切到哪条流
+        val idleIconColor = if (lightBg) 0x9914161C.toInt() else 0x99FFFFFF.toInt()
+        val streamButtons = DeviceControls.VOLUME_STREAMS.mapIndexed { index, item ->
+            ImageView(context).apply {
+                setImageResource(item.iconResId)
+                contentDescription = context.getString(item.nameResId)
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                isClickable = true
+                isFocusable = true
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+                imageTintList = ColorStateList.valueOf(if (index == 0) accentText else idleIconColor)
+            }
+        }
         val volumeRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(
                 volumeTitle,
-                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
             )
+            streamButtons.forEach { icon ->
+                addView(icon, LinearLayout.LayoutParams(dp(42), dp(42)))
+            }
+            addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
             addView(
                 volumePercent,
                 LinearLayout.LayoutParams(
@@ -236,12 +290,16 @@ object PanelLayout {
             brightnessTitle = brightnessTitle,
             brightnessPercent = brightnessPercent,
             brightnessHint = brightnessHint,
+            autoBrightnessButton = autoBrightnessButton,
             volumeBar = volumeBar,
             volumeTitle = volumeTitle,
             volumePercent = volumePercent,
+            streamButtons = streamButtons,
             settingsButton = settingsButton,
             bottomGapPx = bottomGap,
-            bottomGuardPx = guard
+            bottomGuardPx = guard,
+            accentColor = accentText,
+            idleColor = if (lightBg) 0x9914161C.toInt() else 0x99FFFFFF.toInt()
         )
     }
 
@@ -266,6 +324,10 @@ object PanelLayout {
         LinearLayout.LayoutParams.MATCH_PARENT,
         LinearLayout.LayoutParams.WRAP_CONTENT
     )
+
+    /** 未选中元素（自动亮度按钮描边等）的淡边线颜色 */
+    private fun idleStrokeColor(lightBg: Boolean): Int =
+        if (lightBg) 0x3314161C else 0x33FFFFFF
 
     /** RGB 相对亮度（0..1），用来决定文字用深色还是浅色 */
     private fun luminance(rgb: Int): Float {
