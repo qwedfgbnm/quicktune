@@ -114,15 +114,19 @@ object DeviceControls {
         return if (max > min) intArrayOf(min, max) else intArrayOf(0, MAX_BRIGHTNESS)
     }
 
+    /** 按 AudioManager 的 stream 常量找它在 [VOLUME_STREAMS] 里的 id */
+    fun streamId(stream: Int): String =
+        VOLUME_STREAMS.firstOrNull { it.stream == stream }?.id ?: "media"
+
     /**
-     * 某条音量流的可调范围 [min, max]。
-     * 只有媒体音量会套用设置里的自定义范围；铃声 / 闹钟 / 通话直接用系统给的 0..上限。
+     * 某条音量流的可调范围 [min, max]，v1.6 起四条流都能各自设范围。
+     * 范围自相矛盾（max <= min）或超出系统上限时自动退回 0..系统上限。
      */
     fun volumeRange(context: Context, stream: Int = AudioManager.STREAM_MUSIC): IntArray {
         val systemMax = maxVolume(context, stream).coerceAtLeast(1)
-        if (stream != AudioManager.STREAM_MUSIC) return intArrayOf(0, systemMax)
-        val min = Prefs.volumeMin(context).coerceIn(0, systemMax)
-        val stored = Prefs.volumeMax(context)
+        val id = streamId(stream)
+        val min = Prefs.volumeMin(context, id).coerceIn(0, systemMax)
+        val stored = Prefs.volumeMax(context, id)
         val max = (if (stored < 0) systemMax else stored).coerceIn(0, systemMax)
         return if (max > min) intArrayOf(min, max) else intArrayOf(0, systemMax)
     }

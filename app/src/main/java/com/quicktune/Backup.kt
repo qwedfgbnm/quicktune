@@ -19,8 +19,9 @@ object Backup {
      * v2（App 1.3 起）：透明度改成 0..255 的 alpha，并加入滑块颜色 / 底部留白 / 调节范围。
      * v3（App 1.4 起）：数值显示改成三选一（valueMode），并加入图标开关、系统音量条开关。
      * v4（App 1.5 起）：加入设置页深色模式 themeMode。
+     * v5（App 1.6 起）：加入四条音量流各自的调节范围 volumeRanges。
      */
-    const val FORMAT_VERSION = 4
+    const val FORMAT_VERSION = 5
 
     fun defaultFileName(): String {
         val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
@@ -53,6 +54,18 @@ object Backup {
             put("brightnessMax", Prefs.brightnessMax(context))
             put("volumeMin", Prefs.volumeMin(context))
             put("volumeMax", DeviceControls.volumeRange(context)[1])
+            // v5：四条音量流各自的范围
+            val ranges = JSONObject()
+            DeviceControls.VOLUME_STREAMS.forEach { item ->
+                ranges.put(
+                    item.id,
+                    JSONObject().apply {
+                        put("min", Prefs.volumeMin(context, item.id))
+                        put("max", DeviceControls.volumeRange(context, item.stream)[1])
+                    }
+                )
+            }
+            put("volumeRanges", ranges)
         }
         val lastValues = JSONObject().apply {
             put("brightness", Prefs.lastBrightness(context))
@@ -156,8 +169,21 @@ object Backup {
                 val min = settings.optInt("volumeMin", 0).coerceIn(0, systemMax)
                 val max = settings.optInt("volumeMax", systemMax).coerceIn(0, systemMax)
                 if (max > min) {
-                    Prefs.setVolumeMin(context, min)
-                    Prefs.setVolumeMax(context, max)
+                    Prefs.setVolumeMin(context, "media", min)
+                    Prefs.setVolumeMax(context, "media", max)
+                }
+            }
+            // v5：四条流各自的范围（旧备份没有这一段就跳过）
+            settings.optJSONObject("volumeRanges")?.let { ranges ->
+                DeviceControls.VOLUME_STREAMS.forEach { item ->
+                    val obj = ranges.optJSONObject(item.id) ?: return@forEach
+                    val systemMax = DeviceControls.maxVolume(context, item.stream).coerceAtLeast(1)
+                    val min = obj.optInt("min", 0).coerceIn(0, systemMax)
+                    val max = obj.optInt("max", systemMax).coerceIn(0, systemMax)
+                    if (max > min) {
+                        Prefs.setVolumeMin(context, item.id, min)
+                        Prefs.setVolumeMax(context, item.id, max)
+                    }
                 }
             }
             true

@@ -173,6 +173,12 @@ private data class UiState(
     val volumeMin: Int = 0,
     val volumeMax: Int = 150,
     val volumeSystemMax: Int = 150,
+    /**
+     * v1.6.1：四条音量流各自的范围（顺序同 [DeviceControls.VOLUME_STREAMS]）。
+     * 以前这里只放媒体的 min/max，导致改铃声/闹钟/通话的值时 Compose 认为状态没变、
+     * 不重组，滑块就"拖了不回弹也不显示新值"。放进 UiState 才会触发重组。
+     */
+    val volumeRanges: List<Pair<Int, Int>> = listOf(0 to 150, 0 to 15, 0 to 15, 0 to 15),
     val themeMode: String = Prefs.THEME_DEFAULT,
 ) {
     val grantedCount: Int
@@ -211,6 +217,10 @@ private fun readState(context: Context): UiState {
         volumeMin = DeviceControls.volumeRange(context)[0],
         volumeMax = DeviceControls.volumeRange(context)[1],
         volumeSystemMax = DeviceControls.maxVolume(context).coerceAtLeast(1),
+        volumeRanges = DeviceControls.VOLUME_STREAMS.map { stream ->
+            val range = DeviceControls.volumeRange(context, stream.stream)
+            range[0] to range[1]
+        },
         themeMode = Prefs.themeMode(context),
     )
 }
@@ -851,36 +861,50 @@ private fun RangeContent(context: Context, state: UiState, refresh: () -> Unit) 
         }
     }
 
+    // v1.6：四条音量流各自一组范围（媒体 / 铃声 / 闹钟 / 通话）
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("媒体音量", fontWeight = FontWeight.SemiBold)
+            Text("音量", fontWeight = FontWeight.SemiBold)
             Text(
-                text = "系统上限 0–${state.volumeSystemMax} 档（自动读取）。这里的范围只作用于媒体音量，" +
-                    "铃声 / 闹钟 / 通话固定是 0–系统上限。最小值大于 0 时会调不到完全静音。",
+                text = "每条流各自设最小 / 最大值，滑块的左右端就是你设的数。系统上限自动读取（媒体 0–150 档，" +
+                    "其余按系统）。最小值大于 0 时会调不到完全静音。",
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            NumberFieldSlider(
-                title = "音量最小值",
-                value = state.volumeMin,
-                range = 0..maxOf(0, state.volumeMax - 1),
-                onChange = { v ->
-                    Prefs.setVolumeMin(context, v.coerceAtMost(state.volumeMax - 1))
-                    refresh()
-                }
-            )
-            NumberFieldSlider(
-                title = "音量最大值",
-                value = state.volumeMax,
-                range = (state.volumeMin + 1).coerceAtMost(state.volumeSystemMax)..state.volumeSystemMax,
-                onChange = { v ->
-                    Prefs.setVolumeMax(context, v.coerceAtLeast(state.volumeMin + 1))
-                    refresh()
-                }
-            )
+            DeviceControls.VOLUME_STREAMS.forEachIndexed { index, item ->
+                if (index > 0) HorizontalDivider()
+                val sysMax = DeviceControls.maxVolume(context, item.stream).coerceAtLeast(1)
+                // 用 UiState 里的值（不是直接读 Prefs），这样拖动后能及时重组刷新
+                val range = state.volumeRanges.getOrElse(index) { 0 to sysMax }
+                val min = range.first.coerceIn(0, sysMax)
+                val max = range.second.coerceIn(0, sysMax)
+                Text(
+                    text = "${context.getString(item.nameResId)}（系统 0–$sysMax 档）",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                NumberFieldSlider(
+                    title = "最小值",
+                    value = min,
+                    range = 0..maxOf(0, max - 1),
+                    onChange = { v ->
+                        Prefs.setVolumeMin(context, item.id, v.coerceAtMost(max - 1))
+                        refresh()
+                    }
+                )
+                NumberFieldSlider(
+                    title = "最大值",
+                    value = max,
+                    range = (min + 1).coerceAtMost(sysMax)..sysMax,
+                    onChange = { v ->
+                        Prefs.setVolumeMax(context, item.id, v.coerceAtLeast(min + 1))
+                        refresh()
+                    }
+                )
+            }
         }
     }
 }

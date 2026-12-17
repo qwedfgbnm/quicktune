@@ -50,6 +50,9 @@ object Prefs {
     /** 设置页的深色模式：跟随系统 / 浅色 / 深色 */
     private const val KEY_THEME_MODE = "theme_mode"
 
+    /** 面板上次选中的音量流下标（0=媒体 1=铃声 2=闹钟 3=通话），下次打开沿用 */
+    private const val KEY_VOLUME_STREAM = "volume_stream_index"
+
     /** 蒙层（整屏黑幕）默认 alpha 0..255（旧版 70% → 179） */
     const val DEFAULT_DIM_ALPHA = 179
 
@@ -235,18 +238,29 @@ object Prefs {
             .putInt(KEY_BRIGHT_MAX, value.coerceIn(0, DeviceControls.MAX_BRIGHTNESS)).apply()
     }
 
-    /** 音量下限，默认 0 */
-    fun volumeMin(context: Context): Int = sp(context).getInt(KEY_VOL_MIN, 0).coerceAtLeast(0)
-
-    fun setVolumeMin(context: Context, value: Int) {
-        sp(context).edit().putInt(KEY_VOL_MIN, value.coerceAtLeast(0)).apply()
+    /**
+     * 某条音量流的下限，默认 0。id 取值见 [DeviceControls.VOLUME_STREAMS]：
+     * "media" / "ring" / "alarm" / "call"；媒体流沿用老的两个 key，保持向后兼容。
+     */
+    fun volumeMin(context: Context, id: String = "media"): Int {
+        val key = if (id == "media") KEY_VOL_MIN else "${KEY_VOL_MIN}_$id"
+        return sp(context).getInt(key, 0).coerceAtLeast(0)
     }
 
-    /** 音量上限；-1 表示"没设过，用系统最大值" */
-    fun volumeMax(context: Context): Int = sp(context).getInt(KEY_VOL_MAX, -1)
+    fun setVolumeMin(context: Context, id: String, value: Int) {
+        val key = if (id == "media") KEY_VOL_MIN else "${KEY_VOL_MIN}_$id"
+        sp(context).edit().putInt(key, value.coerceAtLeast(0)).apply()
+    }
 
-    fun setVolumeMax(context: Context, value: Int) {
-        sp(context).edit().putInt(KEY_VOL_MAX, value.coerceAtLeast(1)).apply()
+    /** 某条音量流的上限；-1 表示"没设过，用系统最大值" */
+    fun volumeMax(context: Context, id: String = "media"): Int {
+        val key = if (id == "media") KEY_VOL_MAX else "${KEY_VOL_MAX}_$id"
+        return sp(context).getInt(key, -1)
+    }
+
+    fun setVolumeMax(context: Context, id: String, value: Int) {
+        val key = if (id == "media") KEY_VOL_MAX else "${KEY_VOL_MAX}_$id"
+        sp(context).edit().putInt(key, value.coerceAtLeast(1)).apply()
     }
 
     /** 滑块右侧显示什么：不显示 / 百分比 / 原始数值（默认百分比） */
@@ -278,6 +292,17 @@ object Prefs {
 
     fun setShowSystemVolumeUi(context: Context, value: Boolean) {
         sp(context).edit().putBoolean(KEY_SYSTEM_VOLUME_UI, value).apply()
+    }
+
+    /** 面板上次选中的音量流下标；越界自动夹回 */
+    fun volumeStreamIndex(context: Context): Int =
+        sp(context).getInt(KEY_VOLUME_STREAM, 0)
+            .coerceIn(0, DeviceControls.VOLUME_STREAMS.lastIndex)
+
+    fun setVolumeStreamIndex(context: Context, index: Int) {
+        sp(context).edit()
+            .putInt(KEY_VOLUME_STREAM, index.coerceIn(0, DeviceControls.VOLUME_STREAMS.lastIndex))
+            .apply()
     }
 
     /** 设置页深色模式（只影响设置页；悬浮面板用自己设定的颜色，不受影响） */

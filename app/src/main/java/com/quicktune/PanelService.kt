@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.database.ContentObserver
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
@@ -39,6 +40,9 @@ class PanelService : Service() {
         const val ACTION_SHOW = "com.quicktune.action.SHOW"
         const val ACTION_HIDE = "com.quicktune.action.HIDE"
         const val ACTION_IDLE = "com.quicktune.action.IDLE"
+
+        /** 常驻通知被用户划掉（deleteIntent）时用它把通知重新贴回来 */
+        const val ACTION_RESTORE = "com.quicktune.action.RESTORE_NOTIFICATION"
 
         /** 标记：这次 SHOW 来自"外部入口"（通知栏通知 / 磁贴），需要顺手把设置页关掉 */
         const val EXTRA_FROM_ENTRY = "from_entry"
@@ -83,6 +87,16 @@ class PanelService : Service() {
     private var panelViews: PanelViews? = null
     private var hiding = false
 
+    /** 面板显示期间同步系统亮度变化用的回调（wirePanel 里赋值） */
+    private var brightnessSync: (() -> Unit)? = null
+
+    /** 监听系统亮度 / 自动亮度变化：自动亮度会在背后一直改亮度，面板得跟着动 */
+    private val brightnessObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            brightnessSync?.invoke()
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         isRunning = true
@@ -102,9 +116,20 @@ class PanelService : Service() {
                 showPanel()
             }
             ACTION_HIDE -> hidePanel()
+            // 通知被划掉了：重新贴回来（v1.6）
+            ACTION_RESTORE -> restoreNotification()
             else -> Unit
         }
         return START_STICKY
+    }
+
+    /** 把常驻通知重新贴回来（被用户划掉后 / 每次弹收面板时都会刷一遍） */
+    private fun restoreNotification() {
+        try {
+            startForeground(NOTIFICATION_ID, buildNotification())
+        } catch (e: Exception) {
+            Log.w(TAG, "restoreNotification failed", e)
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -179,6 +204,21 @@ class PanelService : Service() {
             windowManager.addView(views.root, params)
             panelViews = views
             isPanelVisible = true
+            // v1.6：面板在屏幕上时监听系统亮度 / 自动亮度变化，滑块与图标要实时跟着动
+            runCatching {
+                contentResolver.registerContentObserver(
+                    Settings.System.getUriFor(Settings.System.SCREEN_BRIGHTNESS),
+                    false,
+                    brightnessObserver
+                )
+                contentResolver.registerContentObserver(
+                    Settings.System.getUriFor(Settings.System.SCREEN_BRIGHTNESS_MODE),
+                    false,
+                    brightnessObserver
+                )
+            }
+            // 弹面板时顺手把常驻通知刷一遍（之前被划掉的话就回来了）
+            restoreNotification()
             // 按"面板底边到屏幕底边的真实距离"来定位，避免系统让过一次、我们又加一次导致留白过大
             views.root.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
                 val loc = IntArray(2)
@@ -219,72 +259,124 @@ class PanelService : Service() {
     private fun wirePanel(views: PanelViews) {
         val writable = DeviceControls.canWriteSystemSettings(this)
         val valueMode = Prefs.valueMode(this)
+        val showIcons = Prefs.showIcons(this)
+        val showLabels = Prefs.showLabels(this)
 
-        // 亮度滑块：可调范围 = 设置里的 [min, max]（限制型），滑块刻度是"范围里的偏移量"
+        // ---------- 底部提示文字（平时"点空白处收起"，可被临时提示 / 超范围提示替换） ----------
+        var baseTip: CharSequence = getString(R.string.panel_tip)
+        if (!writable) baseTip = getString(R.string.hint_need_write_settings)
+        views.tip.text = baseTip
+        // 0 = 正常底色文字；1 = 临时提示（会自动恢复）；2 = 超范围提示（恢复前一直显示）
+        var tipMode = 0
+        val revertTip = Runnable {
+            if (tipMode == 1) {
+                tipMode = 0
+                views.tip.text = baseTip
+            }
+        }
+        fun showTipTemp(text: CharSequence, durationMs: Long = 2400L) {
+            handler.removeCallbacks(revertTip)
+            tipMode = 1
+            views.tip.text = text
+            handler.postDelayed(revertTip, durationMs)
+        }
+
+        // ---------- 自动亮度图标（亮=自动 / 暗=手动） ----------
+        fun renderAutoButton() {
+            val on = DeviceControls.isAutoBrightness(this)
+            views.autoBrightnessButton.setImageResource(
+                if (on) R.drawable.ic_sun_auto else R.drawable.ic_sun
+            )
+            views.autoBrightnessButton.imageTintList =
+                ColorStateList.valueOf(if (on) views.accentColor else views.idleColor)
+            views.autoBrightnessButton.contentDescription =
+                getString(if (on) R.string.panel_auto else R.string.panel_manual)
+        }
+
+        // ---------- 亮度滑块 + 自动亮度联动（含"超出设置范围"的处理） ----------
         val bMin = DeviceControls.brightnessRange(this)[0]
         val bMax = DeviceControls.brightnessRange(this)[1]
+        var draggingBrightness = false
+
+        // 真实值超出 [bMin, bMax] 时：滑块夹在端点，数值仍显示真实值并加 ↑/↓ 标记
+        fun brightnessValueText(real: Int): String {
+            val arrow = when {
+                real > bMax -> " ↑"
+                real < bMin -> " ↓"
+                else -> ""
+            }
+            val body = when (valueMode) {
+                Prefs.VALUE_PERCENT -> {
+                    val pct = if (bMax > bMin) {
+                        Math.round((real - bMin) * 100f / (bMax - bMin))
+                    } else {
+                        0
+                    }
+                    "$pct%"
+                }
+                Prefs.VALUE_NUMBER -> real.toString()
+                else -> return ""
+            }
+            return body + arrow
+        }
+
+        fun syncBrightness() {
+            if (draggingBrightness) return
+            val real = DeviceControls.brightness(this)
+            views.brightnessBar.progress = real.coerceIn(bMin, bMax) - bMin
+            views.brightnessBar.valueText = brightnessValueText(real)
+            val overflow = real > bMax || real < bMin
+            if (overflow) {
+                tipMode = 2
+                handler.removeCallbacks(revertTip)
+                views.tip.text = "当前系统亮度 $real 超出你设的 $bMin–$bMax"
+            } else if (tipMode == 2) {
+                tipMode = 0
+                views.tip.text = baseTip
+            }
+            renderAutoButton()
+        }
+
         views.brightnessBar.isEnabled = writable
         views.brightnessBar.alpha = if (writable) 1f else 0.4f
-        views.brightnessBar.maxProgress = bMax - bMin
-        views.brightnessBar.progress = DeviceControls.brightness(this).coerceIn(bMin, bMax) - bMin
-        views.brightnessPercent.text =
-            formatValue(valueMode, views.brightnessBar.progress + bMin, bMin, bMax)
-        if (!writable) {
-            views.brightnessHint.text = getString(R.string.hint_need_write_settings)
-            views.brightnessHint.visibility = View.VISIBLE
-        }
+        views.brightnessBar.maxProgress = (bMax - bMin).coerceAtLeast(1)
         views.brightnessBar.onProgressChanged = { progress ->
             val value = (progress + bMin).coerceIn(bMin, bMax)
-            views.brightnessPercent.text = formatValue(valueMode, value, bMin, bMax)
+            views.brightnessBar.valueText = brightnessValueText(value)
             if (DeviceControls.setBrightness(this, value)) {
                 Prefs.setLastBrightness(this, value)
             }
         }
-
-        // v1.5：自动亮度独立开关（只切模式，不改亮度数值）
-        fun renderAutoButton() {
-            val on = DeviceControls.isAutoBrightness(this)
-            views.autoBrightnessButton.text =
-                getString(if (on) R.string.panel_auto else R.string.panel_manual)
-            views.autoBrightnessButton.setTextColor(if (on) views.accentColor else views.idleColor)
-            val density = resources.displayMetrics.density
-            val idleStroke = (views.idleColor and 0xFFFFFF) or (0x33 shl 24)
-            views.autoBrightnessButton.background = GradientDrawable().apply {
-                cornerRadius = 9 * density
-                setColor(
-                    if (on) {
-                        (0x30 shl 24) or (views.accentColor and 0xFFFFFF)
-                    } else {
-                        0x00000000
-                    }
-                )
-                setStroke((1 * density).toInt().coerceAtLeast(1), if (on) views.accentColor else idleStroke)
+        views.brightnessBar.onStartTracking = {
+            draggingBrightness = true
+            if (writable && DeviceControls.isAutoBrightness(this)) {
+                // 系统正开着"自动亮度"：一拖动就切手动，并给一次提示
+                showTipTemp(getString(R.string.hint_switched_manual))
+            }
+            if (tipMode == 2) {
+                // 用户开始手动控制，超范围提示收起来
+                tipMode = 0
+                views.tip.text = baseTip
             }
         }
+        views.brightnessBar.onStopTracking = {
+            draggingBrightness = false
+            syncBrightness()
+            scheduleAutoHide()
+        }
+
         renderAutoButton()
         views.autoBrightnessButton.isEnabled = writable
         views.autoBrightnessButton.alpha = if (writable) 1f else 0.4f
         views.autoBrightnessButton.setOnClickListener {
             if (!writable) return@setOnClickListener
             DeviceControls.setAutoBrightness(this, !DeviceControls.isAutoBrightness(this))
-            renderAutoButton()
+            syncBrightness()
         }
+        syncBrightness()
+        brightnessSync = { syncBrightness() }
 
-        views.brightnessBar.onStartTracking = {
-            if (DeviceControls.canWriteSystemSettings(this)) {
-                // 系统正开着"自动亮度"时，一拖动就切手动，并给一次提示
-                views.brightnessHint.text = getString(R.string.hint_switched_manual)
-                views.brightnessHint.visibility =
-                    if (DeviceControls.isAutoBrightness(this)) View.VISIBLE else View.INVISIBLE
-            }
-        }
-        views.brightnessBar.onStopTracking = {
-            // 拖完可能已经从自动切成了手动，按钮文字跟着更新
-            renderAutoButton()
-            scheduleAutoHide()
-        }
-
-        // 音量：4 条流（媒体 / 铃声 / 闹钟 / 通话），点上方图标切换，面板只放一条音量滑块
+        // ---------- 音量：4 条流，点上方图标切换 ----------
         val systemVolumeUi = Prefs.showSystemVolumeUi(this)
         var streamIndex = 0
 
@@ -298,15 +390,19 @@ class PanelService : Service() {
 
         fun bindStream(index: Int) {
             streamIndex = index.coerceIn(0, DeviceControls.VOLUME_STREAMS.lastIndex)
+            // v1.6.1：记住选中的音量流，下次弹面板还是这条
+            Prefs.setVolumeStreamIndex(this, streamIndex)
             val item = DeviceControls.VOLUME_STREAMS[streamIndex]
             val range = DeviceControls.volumeRange(this, item.stream)
             val vMin = range[0]
             val vMax = range[1]
             views.volumeBar.maxProgress = (vMax - vMin).coerceAtLeast(1)
             views.volumeBar.progress = DeviceControls.volume(this, item.stream).coerceIn(vMin, vMax) - vMin
-            views.volumePercent.text =
+            views.volumeBar.valueText =
                 formatValue(valueMode, views.volumeBar.progress + vMin, vMin, vMax)
-            views.volumeTitle.text = getString(item.nameResId)
+            // v1.6：滑块里的图标跟着当前流换（媒体=喇叭 / 铃声=铃铛 / 闹钟 / 通话）
+            views.volumeBar.iconResId = if (showIcons) item.iconResId else 0
+            views.volumeBar.labelText = if (showLabels) getString(item.nameResId) else ""
             views.volumeBar.contentDescription = getString(item.nameResId)
             renderStreamTints()
         }
@@ -317,7 +413,7 @@ class PanelService : Service() {
             val vMin = range[0]
             val vMax = range[1]
             val value = (progress + vMin).coerceIn(vMin, vMax)
-            views.volumePercent.text = formatValue(valueMode, value, vMin, vMax)
+            views.volumeBar.valueText = formatValue(valueMode, value, vMin, vMax)
             if (DeviceControls.setVolume(this, item.stream, value)) {
                 // 只有媒体音量记到"上次值"里（铃声/闹钟/通话不参与备份的 lastValues）
                 if (item.stream == AudioManager.STREAM_MUSIC) {
@@ -334,7 +430,8 @@ class PanelService : Service() {
         views.streamButtons.forEachIndexed { index, icon ->
             icon.setOnClickListener { bindStream(index) }
         }
-        bindStream(0)
+        // 打开面板时沿用它上次停在的那条流
+        bindStream(Prefs.volumeStreamIndex(this))
 
         // 点面板外面（蒙层）就退出
         views.root.setOnTouchListener { _, event ->
@@ -422,6 +519,8 @@ class PanelService : Service() {
     private fun finishHide() {
         hiding = false
         removeOverlay()
+        // 收面板时也把常驻通知刷一遍（万一之前被划掉了）
+        restoreNotification()
         // 用户把"常驻"关掉了的话，面板收起后服务就结束，不再占内存
         if (!Prefs.autoStart(this)) stopSelf()
     }
@@ -490,6 +589,9 @@ class PanelService : Service() {
         panelViews = null
         isPanelVisible = false
         hiding = false
+        brightnessSync = null
+        runCatching { contentResolver.unregisterContentObserver(brightnessObserver) }
+        handler.removeCallbacksAndMessages(null)
         Log.i(TAG, "removeOverlay")
         try {
             windowManager.removeView(views.root)
@@ -547,11 +649,20 @@ class PanelService : Service() {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             immutable
         )
+        // v1.6：Android 13+ 允许用户手动划掉前台通知。用户划掉时系统会发这个 deleteIntent，
+        // 收到就立刻把通知重新贴回来（否则划一次之后通知就再也不出现了）。
+        val deleteIntent = PendingIntent.getService(
+            this,
+            9,
+            Intent(this, PanelService::class.java).setAction(ACTION_RESTORE),
+            immutable
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_panel)
             .setContentTitle(getString(R.string.notification_title))
             .setContentText(getString(R.string.notification_text))
             .setContentIntent(showIntent)
+            .setDeleteIntent(deleteIntent)
             .addAction(0, getString(R.string.action_settings), settingsIntent)
             .setOngoing(true)
             .setSilent(true)

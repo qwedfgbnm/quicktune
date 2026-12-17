@@ -13,17 +13,33 @@ import kotlin.math.roundToInt
 
 /**
  * 自绘的"胶囊"滑块（参考控制中心那种，但细一些）：
- * 整条圆角轨道 + 已填充部分 + 左端图标，没有 thumb。
+ * 整条圆角轨道 + 已填充部分 + 左端图标 + 可选的小字标签 + 右端的数值文字。
+ *
+ * v1.6 起文字（"亮度 / 媒体音量"标签、百分比/数值）都画在胶囊**内部**，
+ * 不再额外占行，所以面板高度永远固定、也不会留出一块空白。
  */
 class CapsuleSeekBar(context: Context) : View(context) {
 
     private val density = context.resources.displayMetrics.density
-    private val trackHeightPx = (32 * density).toInt()
-    private val verticalPaddingPx = (8 * density).toInt()
-    private val iconInsetPx = (14 * density).toInt()
-    private val iconSizePx = (18 * density).toInt()
+
+    /** 轨道高度固定 32dp（v1.6.1：去掉"图标关掉就变细"的行为，保持始终 32dp） */
+    private val trackHeightPx: Int
+        get() = (32 * density).toInt()
+
+    private val verticalPaddingPx = (6 * density).toInt()
+    private val iconInsetPx = (13 * density).toInt()
+    private val iconSizePx = (16 * density).toInt()
+    private val textEndInsetPx = (14 * density).toInt()
+    private val labelGapPx = (6 * density).toInt()
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 12 * density
+    }
+    private val boldTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 13 * density
+        isFakeBoldText = true
+    }
     private val rect = RectF()
     private var icon: Drawable? = null
 
@@ -37,22 +53,36 @@ class CapsuleSeekBar(context: Context) : View(context) {
             invalidate()
         }
 
-    /** 未填充部分的颜色（默认白色 20%） */
+    /** 未填充部分的颜色 */
     var trackColor: Int = 0x33FFFFFF
         set(value) {
             field = value
             invalidate()
         }
 
-    /** 图标在没被填充覆盖时的颜色 */
+    /** 图标 / 左侧标签在没被填充覆盖时的颜色 */
     var iconColor: Int = 0xE6FFFFFF.toInt()
         set(value) {
             field = value
             invalidate()
         }
 
-    /** 图标被填充覆盖时的颜色：默认白色，滑块本身是浅色时由调用方换成深色 */
+    /** 图标 / 左侧标签被填充覆盖时的颜色（滑块本身是浅色时由调用方换成深色） */
     var onFillIconColor: Int = Color.WHITE
+        set(value) {
+            field = value
+            invalidate()
+        }
+
+    /** 右侧数值文字的普通颜色 */
+    var valueColor: Int = 0xB3FFFFFF.toInt()
+        set(value) {
+            field = value
+            invalidate()
+        }
+
+    /** 右侧数值文字被填充覆盖时的颜色 */
+    var onFillValueColor: Int = Color.WHITE
         set(value) {
             field = value
             invalidate()
@@ -63,7 +93,27 @@ class CapsuleSeekBar(context: Context) : View(context) {
         set(value) {
             field = value
             icon = if (value == 0) null else context.getDrawable(value)?.mutate()
+            requestLayout()
             invalidate()
+        }
+
+    /** 胶囊里图标右侧的小字（"亮度" / "媒体音量"），空字符串表示不显示 */
+    var labelText: CharSequence = ""
+        set(value) {
+            if (field != value) {
+                field = value
+                requestLayout()
+                invalidate()
+            }
+        }
+
+    /** 胶囊右端的数值文字（百分比 / 原始数值 / 空） */
+    var valueText: CharSequence = ""
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
         }
 
     var maxProgress: Int
@@ -102,7 +152,8 @@ class CapsuleSeekBar(context: Context) : View(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        val radius = trackHeightPx / 2f
+        val trackH = trackHeightPx
+        val radius = trackH / 2f
         val centerY = height / 2f
         val top = centerY - radius
         val bottom = centerY + radius
@@ -119,18 +170,40 @@ class CapsuleSeekBar(context: Context) : View(context) {
         if (fillWidth > 0f) {
             paint.color = fillColor
             // 只要有一点进度就至少画出一个圆头，避免出现尖角
-            val right = fillWidth.coerceAtLeast(trackHeightPx.toFloat())
+            val right = fillWidth.coerceAtLeast(trackH.toFloat())
             rect.set(0f, top, right.coerceAtMost(w), bottom)
             canvas.drawRoundRect(rect, radius, radius, paint)
         }
 
         // 左端图标
+        var textStart = iconInsetPx.toFloat()
         icon?.let { d ->
             val covered = fillWidth >= iconInsetPx + iconSizePx
             d.setTint(if (covered) onFillIconColor else iconColor)
             val iconTop = (centerY - iconSizePx / 2f).toInt()
             d.setBounds(iconInsetPx, iconTop, iconInsetPx + iconSizePx, iconTop + iconSizePx)
             d.draw(canvas)
+            textStart = (iconInsetPx + iconSizePx + labelGapPx).toFloat()
+        }
+
+        // 左侧小字标签（"亮度" / "媒体音量"）
+        if (labelText.isNotEmpty()) {
+            textPaint.color = if (fillWidth >= textStart) onFillIconColor else iconColor
+            textPaint.textSize = 12 * density
+            val baseLine = centerY - (textPaint.descent() + textPaint.ascent()) / 2f
+            canvas.drawText(labelText.toString(), textStart, baseLine, textPaint)
+        }
+
+        // 右端数值文字
+        if (valueText.isNotEmpty()) {
+            val text = valueText.toString()
+            boldTextPaint.textSize = 13 * density
+            val textWidth = boldTextPaint.measureText(text)
+            val x = w - textEndInsetPx - textWidth
+            val covered = fillWidth >= x - (4 * density)
+            boldTextPaint.color = if (covered) onFillValueColor else valueColor
+            val baseLine = centerY - (boldTextPaint.descent() + boldTextPaint.ascent()) / 2f
+            canvas.drawText(text, x, baseLine, boldTextPaint)
         }
     }
 
