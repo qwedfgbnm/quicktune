@@ -21,8 +21,9 @@ object Backup {
      * v4（App 1.5 起）：加入设置页深色模式 themeMode。
      * v5（App 1.6 起）：加入四条音量流各自的调节范围 volumeRanges。
      * v6（App 1.7 起）：加入滑块互换 swapSliders、亮度曲线 brightnessGammaPct。
+     * v7（App 1.9 起）：加入图标颜色/大小、胶囊粗细、两个振动开关。
      */
-    const val FORMAT_VERSION = 6
+    const val FORMAT_VERSION = 7
 
     fun defaultFileName(): String {
         val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
@@ -70,6 +71,16 @@ object Backup {
             // v6
             put("swapSliders", Prefs.swapSliders(context))
             put("brightnessGammaPct", Prefs.brightnessGammaPct(context))
+            // v7
+            val iconColor = Prefs.iconColor(context)
+            put(
+                "iconColor",
+                if (iconColor < 0) "" else String.format(Locale.US, "#%06X", iconColor and 0xFFFFFF)
+            )
+            put("iconSizeDp", Prefs.iconSizeDp(context))
+            put("trackHeightDp", Prefs.trackHeightDp(context))
+            put("hapticTap", Prefs.hapticTap(context))
+            put("hapticDrag", Prefs.hapticDrag(context))
         }
         val lastValues = JSONObject().apply {
             put("brightness", Prefs.lastBrightness(context))
@@ -153,6 +164,31 @@ object Backup {
                     context,
                     settings.optInt("brightnessGammaPct", Prefs.DEFAULT_BRIGHT_GAMMA_PCT)
                 )
+            }
+            // v7：图标颜色 / 大小 / 胶囊粗细 / 振动开关
+            if (settings.has("iconColor")) {
+                val hex = settings.optString("iconColor", "")
+                if (hex.isEmpty()) {
+                    Prefs.setIconAuto(context)
+                } else {
+                    runCatching { Color.parseColor(hex) }
+                        .onSuccess { Prefs.setIconColor(context, it and 0xFFFFFF) }
+                }
+            }
+            if (settings.has("iconSizeDp")) {
+                Prefs.setIconSizeDp(context, settings.optInt("iconSizeDp", Prefs.DEFAULT_ICON_SIZE_DP))
+            }
+            if (settings.has("trackHeightDp")) {
+                Prefs.setTrackHeightDp(
+                    context,
+                    settings.optInt("trackHeightDp", Prefs.DEFAULT_TRACK_HEIGHT_DP)
+                )
+            }
+            if (settings.has("hapticTap")) {
+                Prefs.setHapticTap(context, settings.optBoolean("hapticTap", true))
+            }
+            if (settings.has("hapticDrag")) {
+                Prefs.setHapticDrag(context, settings.optBoolean("hapticDrag", true))
             }
             if (settings.has("sliderColor")) {
                 val hex = settings.optString("sliderColor", "")

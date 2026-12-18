@@ -83,7 +83,18 @@ object PanelLayout {
             0xFFFFFFFF.toInt()
         }
         val accentText = if (lightBg) 0xFF1565C0.toInt() else ACCENT_DARK
-        val idleIconColor = if (lightBg) 0x9914161C.toInt() else 0x99FFFFFF.toInt()
+        // v1.9：图标颜色可自定义（只改"未选中/未开启"的普通图标；选中高亮仍用 accentText）
+        val customIcon = Prefs.iconColor(context)
+        val idleIconColor = if (customIcon >= 0) {
+            0xFF000000.toInt() or (customIcon and 0xFFFFFF)
+        } else if (lightBg) {
+            0x9914161C.toInt()
+        } else {
+            0x99FFFFFF.toInt()
+        }
+        val iconSizeDp = Prefs.iconSizeDp(context)
+        val trackDp = Prefs.trackHeightDp(context)
+        fun iconPad(touchSizeDp: Int): Int = ((touchSizeDp - iconSizeDp) / 2).coerceAtLeast(0)
         val onAccent = if (luminance(accentText and 0xFFFFFF) > 0.65f) {
             0xFF14161C.toInt()
         } else {
@@ -115,14 +126,16 @@ object PanelLayout {
             }
         }
 
-        fun iconButton(iconRes: Int, descRes: Int, sizeDp: Int = 42, padDp: Int = 10): ImageView =
+        fun iconButton(iconRes: Int, descRes: Int, sizeDp: Int = 42): ImageView =
             ImageView(context).apply {
                 setImageResource(iconRes)
                 contentDescription = context.getString(descRes)
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 isClickable = true
                 isFocusable = true
-                setPadding(dp(padDp), dp(padDp), dp(padDp), dp(padDp))
+                // v1.9：图标本体大小按设置缩放，点击区保持 42dp
+                val pad = dp(iconPad(sizeDp))
+                setPadding(pad, pad, pad, pad)
                 imageTintList = ColorStateList.valueOf(idleIconColor)
                 layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
             }
@@ -136,7 +149,8 @@ object PanelLayout {
             contentDescription = context.getString(R.string.panel_auto)
             isClickable = true
             isFocusable = true
-            setPadding(dp(9), dp(9), dp(9), dp(9))
+            val pad = dp(iconPad(42))
+            setPadding(pad, pad, pad, pad)
         }
         val darkModeButton = iconButton(R.drawable.ic_dark_mode, R.string.panel_dark_mode)
         val eyeCareButton = iconButton(R.drawable.ic_eye, R.string.panel_eye_care)
@@ -147,7 +161,8 @@ object PanelLayout {
             contentDescription = context.getString(R.string.action_settings)
             isClickable = true
             isFocusable = true
-            setPadding(dp(11), dp(11), dp(11), dp(11))
+            val pad = dp(iconPad(44))
+            setPadding(pad, pad, pad, pad)
         }
 
         val displayRow = LinearLayout(context).apply {
@@ -168,7 +183,8 @@ object PanelLayout {
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 isClickable = true
                 isFocusable = true
-                setPadding(dp(9), dp(9), dp(9), dp(9))
+                val pad = dp(iconPad(38))
+                setPadding(pad, pad, pad, pad)
                 // 选中的那个：实底高亮块；其它：透明（外面那层胶囊的底色就够区分了）
                 if (index == 0) {
                     background = GradientDrawable().apply {
@@ -237,6 +253,12 @@ object PanelLayout {
         // v1.7：亮度滑块用非线性曲线（贴近系统亮度条），音量保持线性
         brightnessBar.gamma = Prefs.brightnessGamma(context)
         volumeBar.gamma = 1f
+        // v1.9：胶囊粗细 / 滑块内图标大小按设置走（图标不能比胶囊还高）
+        val barIconDp = minOf(iconSizeDp, (trackDp - 6)).coerceAtLeast(10)
+        brightnessBar.trackHeightDp = trackDp
+        brightnessBar.iconSizeDp = barIconDp
+        volumeBar.trackHeightDp = trackDp
+        volumeBar.iconSizeDp = barIconDp
 
         // ---------- 底部：提示（齿轮已挪到右上角） ----------
         val tip = TextView(context).apply {

@@ -401,6 +401,7 @@ class PanelService : Service() {
         views.autoBrightnessButton.isEnabled = writable
         views.autoBrightnessButton.alpha = if (writable) 1f else 0.4f
         views.autoBrightnessButton.setOnClickListener {
+            Haptics.tap(this)
             if (!writable) return@setOnClickListener
             DeviceControls.setAutoBrightness(this, !DeviceControls.isAutoBrightness(this))
             syncBrightness()
@@ -499,7 +500,10 @@ class PanelService : Service() {
             scheduleAutoHide()
         }
         views.streamButtons.forEachIndexed { index, icon ->
-            icon.setOnClickListener { bindStream(index) }
+            icon.setOnClickListener {
+                Haptics.tap(this)
+                bindStream(index)
+            }
         }
         // 打开面板时沿用它上次停在的那条流
         bindStream(Prefs.volumeStreamIndex(this))
@@ -528,6 +532,7 @@ class PanelService : Service() {
         renderModeButtons()
 
         views.darkModeButton.setOnClickListener {
+            Haptics.tap(this)
             val want = !DeviceControls.isNightMode(this)
             if (DeviceControls.setNightMode(this, want)) {
                 renderModeButtons()
@@ -561,6 +566,7 @@ class PanelService : Service() {
             }
         }
         views.silentButton.setOnClickListener {
+            Haptics.tap(this)
             // v1.7.2：静音和勿扰各自独立（开勿扰时我们已把铃声模式恢复，见下方勿扰按钮）
             val want = !DeviceControls.isSilent(this)
             DeviceControls.setSilent(this, want)
@@ -570,6 +576,7 @@ class PanelService : Service() {
             }
         }
         views.dndButton.setOnClickListener {
+            Haptics.tap(this)
             if (!DeviceControls.hasDndAccess(this)) {
                 showTipTemp(getString(R.string.hint_need_dnd_access), 2500L)
                 runCatching {
@@ -592,6 +599,7 @@ class PanelService : Service() {
             }
         }
         views.eyeCareButton.setOnClickListener {
+            Haptics.tap(this)
             val supported = DeviceControls.eyeCareSupported(this)
             Log.i(TAG, "eyeCare click supported=$supported on=${DeviceControls.isEyeCareOn(this)}")
             if (!supported) {
@@ -636,6 +644,7 @@ class PanelService : Service() {
         views.root.onDismissByDrag = { hidePanel() }
 
         views.settingsButton.setOnClickListener {
+            Haptics.tap(this)
             hidePanel()
             // 正常打开设置页：清掉"入口时间戳"，别让 onResume 的兜底逻辑把它关掉
             MainActivity.panelEntryAt = 0L

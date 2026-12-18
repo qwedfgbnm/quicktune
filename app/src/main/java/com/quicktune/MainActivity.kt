@@ -189,6 +189,12 @@ private data class UiState(
     val swapSliders: Boolean = false,
     /** 亮度滑块 γ×100（100=线性；默认 34 贴合系统亮度条：中点≈亮度 35） */
     val brightnessGammaPct: Int = Prefs.DEFAULT_BRIGHT_GAMMA_PCT,
+    /** v1.9：图标颜色(-1 自动)/图标大小/胶囊粗细/两个振动开关 */
+    val iconColor: Int = Prefs.ICON_AUTO,
+    val iconSizeDp: Int = Prefs.DEFAULT_ICON_SIZE_DP,
+    val trackHeightDp: Int = Prefs.DEFAULT_TRACK_HEIGHT_DP,
+    val hapticTap: Boolean = true,
+    val hapticDrag: Boolean = true,
     val themeMode: String = Prefs.THEME_DEFAULT,
 ) {
     val grantedCount: Int
@@ -237,6 +243,11 @@ private fun readState(context: Context): UiState {
         },
         swapSliders = Prefs.swapSliders(context),
         brightnessGammaPct = Prefs.brightnessGammaPct(context),
+        iconColor = Prefs.iconColor(context),
+        iconSizeDp = Prefs.iconSizeDp(context),
+        trackHeightDp = Prefs.trackHeightDp(context),
+        hapticTap = Prefs.hapticTap(context),
+        hapticDrag = Prefs.hapticDrag(context),
         themeMode = Prefs.themeMode(context),
     )
 }
@@ -746,6 +757,18 @@ private fun AppearanceContent(context: Context, state: UiState, refresh: () -> U
         ) {
             Text("滑块", fontWeight = FontWeight.SemiBold)
 
+            // v1.9：胶囊粗细
+            NumberFieldSlider(
+                title = "滑块粗细（dp）",
+                value = state.trackHeightDp,
+                range = 20..48,
+                note = "胶囊的高度（20–48，默认 32）；圆角、图标、文字都会按新高度居中",
+                onChange = { v ->
+                    Prefs.setTrackHeightDp(context, v)
+                    refresh()
+                }
+            )
+
             Text("滑块颜色", fontSize = 15.sp)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -829,6 +852,97 @@ private fun AppearanceContent(context: Context, state: UiState, refresh: () -> U
                 note = "100 = 线性；越小越接近系统亮度条。默认 34：滑块中点在亮度 35 左右（和你系统的亮度条一致）。音量滑块始终线性。",
                 onChange = { v ->
                     Prefs.setBrightnessGammaPct(context, v)
+                    refresh()
+                }
+            )
+        }
+    }
+
+    // ---- v1.9：图标颜色 / 大小 ----
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text("图标", fontWeight = FontWeight.SemiBold)
+            Text("图标颜色", fontSize = 15.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = if (state.iconColor < 0) {
+                        "当前：自动（未选中跟随面板深浅，选中/开启用强调色）"
+                    } else {
+                        "当前：" + String.format("#%06X", state.iconColor and 0xFFFFFF) +
+                            "（只改未选中/未开启的普通图标；选中高亮仍用强调色）"
+                    },
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = {
+                        if (state.iconColor < 0) {
+                            Prefs.setIconColor(context, 0xFFFFFF)
+                        } else {
+                            Prefs.setIconAuto(context)
+                        }
+                        refresh()
+                    }
+                ) {
+                    Text(if (state.iconColor < 0) "改为自选" else "改回自动")
+                }
+            }
+            if (state.iconColor >= 0) {
+                ColorPalette(
+                    selected = state.iconColor and 0xFFFFFF,
+                    onPick = { color ->
+                        Prefs.setIconColor(context, color)
+                        refresh()
+                    }
+                )
+                HexColorField(
+                    rgb = state.iconColor and 0xFFFFFF,
+                    onApply = { rgb ->
+                        Prefs.setIconColor(context, rgb)
+                        refresh()
+                    }
+                )
+            }
+            NumberFieldSlider(
+                title = "图标大小（dp）",
+                value = state.iconSizeDp,
+                range = 14..28,
+                note = "作用于面板上所有图标（功能图标 / 滑块里的太阳喇叭 / 齿轮）；点击区还是 42dp 不变",
+                onChange = { v ->
+                    Prefs.setIconSizeDp(context, v)
+                    refresh()
+                }
+            )
+        }
+    }
+
+    // ---- v1.9：触感 ----
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text("触感", fontWeight = FontWeight.SemiBold)
+            ToggleRow(
+                title = "点击图标振动",
+                subtitle = "点功能图标 / 音量流图标 / 齿轮时轻震一下",
+                checked = state.hapticTap,
+                onCheckedChange = { checked ->
+                    Prefs.setHapticTap(context, checked)
+                    refresh()
+                }
+            )
+            HorizontalDivider()
+            ToggleRow(
+                title = "拖动滑块振动",
+                subtitle = "拖动时持续轻震，划得越快越密（约 110ms → 22ms 一次）；拖到 0 / 100% 端点还会咔哒一下",
+                checked = state.hapticDrag,
+                onCheckedChange = { checked ->
+                    Prefs.setHapticDrag(context, checked)
                     refresh()
                 }
             )

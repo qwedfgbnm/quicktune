@@ -78,6 +78,18 @@ object Prefs {
     /** 亮度滑块 γ 默认值 ×100（34 → γ=0.34，贴合系统亮度条：中点≈亮度 35） */
     const val DEFAULT_BRIGHT_GAMMA_PCT = 34
 
+    // ---------- v1.9：图标 / 胶囊粗细 / 触感 ----------
+    private const val KEY_ICON_COLOR = "icon_color"
+    private const val KEY_ICON_SIZE = "icon_size_dp"
+    private const val KEY_TRACK_HEIGHT = "track_height_dp"
+    private const val KEY_HAPTIC_TAP = "haptic_tap"
+    private const val KEY_HAPTIC_DRAG = "haptic_drag"
+
+    /** 图标颜色：-1 = 自动（跟随面板深浅） */
+    const val ICON_AUTO = -1
+    const val DEFAULT_ICON_SIZE_DP = 20
+    const val DEFAULT_TRACK_HEIGHT_DP = 32
+
     /** 面板可选底色（都是 RGB，透明度单独用滑块调） */
     val CARD_COLORS = listOf(
         0x1B1B1F, // 深黑
@@ -333,6 +345,49 @@ object Prefs {
 
     fun setBrightnessGammaPct(context: Context, value: Int) {
         sp(context).edit().putInt(KEY_BRIGHT_GAMMA, value.coerceIn(15, 100)).apply()
+    }
+
+    // ---------- v1.9 ----------
+
+    /** 图标颜色（RGB）；返回 [ICON_AUTO] 表示跟随面板自动 */
+    fun iconColor(context: Context): Int = sp(context).getInt(KEY_ICON_COLOR, ICON_AUTO)
+
+    fun setIconColor(context: Context, rgb: Int) {
+        sp(context).edit().putInt(KEY_ICON_COLOR, rgb and 0xFFFFFF).apply()
+    }
+
+    fun setIconAuto(context: Context) {
+        sp(context).edit().putInt(KEY_ICON_COLOR, ICON_AUTO).apply()
+    }
+
+    /** 图标大小 dp（14..28） */
+    fun iconSizeDp(context: Context): Int =
+        sp(context).getInt(KEY_ICON_SIZE, DEFAULT_ICON_SIZE_DP).coerceIn(14, 28)
+
+    fun setIconSizeDp(context: Context, value: Int) {
+        sp(context).edit().putInt(KEY_ICON_SIZE, value.coerceIn(14, 28)).apply()
+    }
+
+    /** 胶囊粗细 dp（20..48） */
+    fun trackHeightDp(context: Context): Int =
+        sp(context).getInt(KEY_TRACK_HEIGHT, DEFAULT_TRACK_HEIGHT_DP).coerceIn(20, 48)
+
+    fun setTrackHeightDp(context: Context, value: Int) {
+        sp(context).edit().putInt(KEY_TRACK_HEIGHT, value.coerceIn(20, 48)).apply()
+    }
+
+    /** 点击图标时振动（默认开） */
+    fun hapticTap(context: Context): Boolean = sp(context).getBoolean(KEY_HAPTIC_TAP, true)
+
+    fun setHapticTap(context: Context, value: Boolean) {
+        sp(context).edit().putBoolean(KEY_HAPTIC_TAP, value).apply()
+    }
+
+    /** 拖动滑块时振动（默认开） */
+    fun hapticDrag(context: Context): Boolean = sp(context).getBoolean(KEY_HAPTIC_DRAG, true)
+
+    fun setHapticDrag(context: Context, value: Boolean) {
+        sp(context).edit().putBoolean(KEY_HAPTIC_DRAG, value).apply()
     }
 
     /** 设置页深色模式（只影响设置页；悬浮面板用自己设定的颜色，不受影响） */

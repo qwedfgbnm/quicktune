@@ -6,6 +6,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
 import android.view.MotionEvent
@@ -33,15 +34,43 @@ class CapsuleSeekBar(context: Context) : View(context) {
 
     private val density = context.resources.displayMetrics.density
 
-    /** 轨道高度固定 32dp（v1.6.1：去掉"图标关掉就变细"的行为，保持始终 32dp） */
+    /** 轨道高度 dp（v1.9：可在设置里自定义 20–48，默认 32） */
+    var trackHeightDp: Int = 32
+        set(value) {
+            field = value.coerceIn(16, 64)
+            requestLayout()
+            invalidate()
+        }
+
     private val trackHeightPx: Int
-        get() = (32 * density).toInt()
+        get() = (trackHeightDp * density).toInt()
+
+/** 左端图标大小 dp（v1.9：跟设置里的"图标大小"走） */
+    var iconSizeDp: Int = 16
+        set(value) {
+            field = value.coerceIn(10, 32)
+            invalidate()
+        }
 
     private val verticalPaddingPx = (6 * density).toInt()
     private val iconInsetPx = (13 * density).toInt()
-    private val iconSizePx = (16 * density).toInt()
+    private val iconSizePx: Int
+        get() = (iconSizeDp * density).toInt()
     private val textEndInsetPx = (14 * density).toInt()
     private val labelGapPx = (6 * density).toInt()
+
+    // v1.9：图标/标签"被填充覆盖"的滞回状态（避免在阈值附近抖来抖去、以及每帧重建 tint）
+    private var iconCoveredState = false
+    private var labelCoveredState = false
+    private var lastIconTint = 0
+    private var cachedLabelWidth = 0f
+
+    // v1.9：拖动微振动
+    private var lastTouchX = 0f
+    private var lastTouchTime = 0L
+    private var lastHapticAt = 0L
+    private var hapticRestAtEndpoint = false
+    private var lastEdgeAt = 0L
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -52,6 +81,7 @@ class CapsuleSeekBar(context: Context) : View(context) {
         isFakeBoldText = true
     }
     private val rect = RectF()
+    private val trackPath = Path()
     private var icon: Drawable? = null
 
     private var progressValue = 0
@@ -166,6 +196,10 @@ class CapsuleSeekBar(context: Context) : View(context) {
         set(value) {
             field = value
             icon = if (value == 0) null else context.getDrawable(value)?.mutate()
+            // v1.9.5：换图标（切换音量流）时必须清掉 tint 缓存 ——
+            // 否则新 Drawable 从没被 setTint 过（默认就是白色），而缓存又"看起来一样"被跳过 → 图标变白
+            lastIconTint = Int.MIN_VALUE
+            iconCoveredState = false
             requestLayout()
             invalidate()
         }
@@ -240,30 +274,53 @@ class CapsuleSeekBar(context: Context) : View(context) {
 
         // 已填充部分：用连续的 visualFraction（v1.8：不再按整数档位重建，拖动更顺）
         val fraction = visualFraction
+        // v1.9.5：按系统那样画——"平直的填充 + 被胶囊外形裁切"；
+        // 而且填充**完全跟手（按 visualFraction）**，不再用整数档位去卡：
+        // 档位少的流（通话 0–15）或小数值也能拖出"只有几像素"的填充，0→1 不再一下蹦一大块
         val fillWidth = (w * fraction).coerceIn(0f, w)
         if (fillWidth > 0f) {
             paint.color = fillColor
-            // 只要有一点进度就至少画出一个圆头，避免出现尖角
-            val right = fillWidth.coerceAtLeast(trackH.toFloat())
-            rect.set(0f, top, right.coerceAtMost(w), bottom)
-            canvas.drawRoundRect(rect, radius, radius, paint)
+            val save = canvas.save()
+            trackPath.reset()
+            trackPath.addRoundRect(RectF(0f, top, w, bottom), radius, radius, Path.Direction.CW)
+            canvas.clipPath(trackPath)
+            canvas.drawRect(0f, top, fillWidth, bottom, paint)
+            canvas.restoreToCount(save)
         }
 
-        // 左端图标
+        // 左端图标（v1.9：滞回 2dp + 只在状态变化时 setTint，避免在阈值附近白/灰抖来抖去）
         var textStart = iconInsetPx.toFloat()
         icon?.let { d ->
-            val covered = fillWidth >= iconInsetPx + iconSizePx
-            d.setTint(if (covered) onFillIconColor else iconColor)
+            val threshold = (iconInsetPx + iconSizePx).toFloat()
+            val hyst = 2 * density
+            if (iconCoveredState) {
+                if (fillWidth < threshold - hyst) iconCoveredState = false
+            } else {
+                if (fillWidth >= threshold + hyst) iconCoveredState = true
+            }
+            val tint = if (iconCoveredState) onFillIconColor else iconColor
+            if (tint != lastIconTint) {
+                d.setTint(tint)
+                lastIconTint = tint
+            }
             val iconTop = (centerY - iconSizePx / 2f).toInt()
             d.setBounds(iconInsetPx, iconTop, iconInsetPx + iconSizePx, iconTop + iconSizePx)
             d.draw(canvas)
             textStart = (iconInsetPx + iconSizePx + labelGapPx).toFloat()
         }
 
-        // 左侧小字标签（"亮度" / "媒体音量"）
+        // 左侧小字标签（"亮度" / "媒体音量"），同样带滞回
         if (labelText.isNotEmpty()) {
-            textPaint.color = if (fillWidth >= textStart) onFillIconColor else iconColor
             textPaint.textSize = 12 * density
+            val labelWidth = textPaint.measureText(labelText.toString())
+            val textEnd = textStart + labelWidth
+            val hyst = 2 * density
+            if (labelCoveredState) {
+                if (fillWidth < textEnd - hyst) labelCoveredState = false
+            } else {
+                if (fillWidth >= textEnd + hyst) labelCoveredState = true
+            }
+            textPaint.color = if (labelCoveredState) onFillIconColor else iconColor
             val baseLine = centerY - (textPaint.descent() + textPaint.ascent()) / 2f
             canvas.drawText(labelText.toString(), textStart, baseLine, textPaint)
         }
@@ -295,17 +352,21 @@ class CapsuleSeekBar(context: Context) : View(context) {
                 animator = null
                 parent?.requestDisallowInterceptTouchEvent(true)
                 onStartTracking?.invoke()
-                updateFromTouch(event.x)
+                lastTouchX = event.x
+                lastTouchTime = event.eventTime
+                lastHapticAt = 0L
+                hapticRestAtEndpoint = (progressValue == 0 || progressValue == maxValue)
+                updateFromTouch(event.x, event.eventTime)
                 return true
             }
 
             MotionEvent.ACTION_MOVE -> {
-                updateFromTouch(event.x)
+                updateFromTouch(event.x, event.eventTime)
                 return true
             }
 
             MotionEvent.ACTION_UP -> {
-                updateFromTouch(event.x)
+                updateFromTouch(event.x, event.eventTime)
                 onStopTracking?.invoke()
                 performClick()
                 return true
@@ -324,17 +385,53 @@ class CapsuleSeekBar(context: Context) : View(context) {
         return true
     }
 
-    private fun updateFromTouch(x: Float) {
+    private fun updateFromTouch(x: Float, time: Long) {
         if (width <= 0) return
         val visual = (x / width).coerceIn(0f, 1f)
         // v1.8：视觉位置用连续 float —— 手指划到哪填充就到哪，不再一格一格跳
         visualFraction = visual
         val fraction = fromVisual(visual)
-        val value = (fraction * maxValue).roundToInt().coerceIn(0, maxValue)
+        // v1.9.6：不再"填充有一点、数值却是 0" ——
+        // 正常还是四舍五入（保持各档位占的宽度均匀），但只要有可见填充（>0.15% 宽，约 1~2px），
+        // 数值至少是 1；只有真的贴在最左端才是 0。
+        val rawValue = fraction * maxValue
+        var value = rawValue.roundToInt().coerceIn(0, maxValue)
+        if (value == 0 && visual > 0.0015f) value = 1
+        // v1.9.7：最大值要"真的拉到头"才出现 —— 之前 round 在约 95% 宽就给出满值（比如通话音量 11）
+        if (maxValue > 1 && value >= maxValue && visual < 0.995f) {
+            value = maxValue - 1
+        }
         invalidate()
-        if (value != progressValue) {
+        val valueChanged = value != progressValue
+        if (valueChanged) {
             progressValue = value
             onProgressChanged?.invoke(value)
+        }
+
+        // v1.9.4：拖动微振动 **只在值真的跨过刻度时** 才响（上下拖、或不挪位置就不会震）
+        // 划得越快，单位时间跨的刻度越多 → 间隔也压得更短（110ms → 22ms）
+        val dt = time - lastTouchTime
+        if (dt > 0) {
+            val speed = kotlin.math.abs(x - lastTouchX) / dt  // px/ms
+            val strength = (speed / 2f).coerceIn(0f, 1f)
+            if (valueChanged) {
+                val interval = (110f - (110f - 22f) * strength).toLong()
+                if (lastHapticAt == 0L || time - lastHapticAt >= interval) {
+                    Haptics.dragTick(context, strength)
+                    lastHapticAt = time
+                }
+            }
+            lastTouchX = x
+            lastTouchTime = time
+        }
+
+        // v1.9.2：到达两端（0 / 100%）时只响一下"撞墙"的强振（不重复震）
+        val atEdge = (value == 0 || value == maxValue)
+        if (atEdge && !hapticRestAtEndpoint) {
+            Haptics.edge(context)
+            hapticRestAtEndpoint = true
+        } else if (!atEdge) {
+            hapticRestAtEndpoint = false
         }
     }
 }

@@ -17,6 +17,9 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
+    <!-- v1.9：点击 / 拖动滑块的微振动 -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
     <!-- v1.7 面板里的系统模式图标：静音 / 深色 / 勿扰 -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.MODIFY_DAY_NIGHT_MODE" />
