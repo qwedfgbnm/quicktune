@@ -189,7 +189,7 @@ class PanelService : Service() {
     }
 
     private fun renderPin(v: PanelViews) {
-        v.pin.setColorFilter(if (floating) v.accentColor else v.idleColor)
+        v.book.icon(v.pin,"pin",floating)
         v.root.dragEnabled = floating || Prefs.drag(this)
         v.pin.rotation = if (floating) 0f else 35f
         v.pin.contentDescription = if (floating) "取消悬浮" else "固定悬浮"
@@ -287,7 +287,7 @@ setOnTouchListener { _, _ -> floating || hiding }
             dragEnabled = Prefs.drag(this@PanelService)
             onOutsideTap = views.root.onOutsideTap
             onDismissByDrag = views.root.onDismissByDrag
-            setBackgroundColor(Prefs.dimAlpha(this@PanelService) shl 24)
+            setBackgroundColor(views.book.color("base","dim"))
             alpha = 0f
             visibility = if (floating) View.GONE else View.VISIBLE
         }
@@ -362,19 +362,19 @@ setOnTouchListener { _, _ -> floating || hiding }
         // ---------- 底部提示文字（平时"点空白处收起"，可被临时提示 / 超范围提示替换） ----------
         var baseTip: CharSequence = if (floating) "已悬浮 · 下滑面板收起" else getString(R.string.panel_tip)
         if (!writable) baseTip = getString(R.string.hint_need_write_settings)
-        views.tip.text = baseTip
+        views.tip.apply { setTextColor(views.book.color("base","tip")); text=baseTip }
         // 0 = 正常底色文字；1 = 临时提示（会自动恢复）；2 = 超范围提示（恢复前一直显示）
         var tipMode = 0
         val revertTip = Runnable {
             if (tipMode == 1) {
                 tipMode = 0
-                views.tip.text = baseTip
+                views.tip.apply { setTextColor(views.book.color("base","tip")); text=baseTip }
             }
         }
         fun showTipTemp(text: CharSequence, durationMs: Long = 2400L) {
             handler.removeCallbacks(revertTip)
             tipMode = 1
-            views.tip.text = text
+            views.tip.setTextColor(views.book.color("base","notice")); views.tip.text = text
             handler.postDelayed(revertTip, durationMs)
         }
 
@@ -384,8 +384,7 @@ setOnTouchListener { _, _ -> floating || hiding }
             views.autoBrightnessButton.setImageResource(
                 if (on) R.drawable.ic_sun_auto else R.drawable.ic_sun
             )
-            views.autoBrightnessButton.imageTintList =
-                ColorStateList.valueOf(if (on) views.accentColor else views.idleColor)
+            views.book.icon(views.autoBrightnessButton,"auto",on,writable)
             views.autoBrightnessButton.contentDescription =
                 getString(if (on) R.string.panel_auto else R.string.panel_manual)
         }
@@ -429,10 +428,10 @@ setOnTouchListener { _, _ -> floating || hiding }
             if (overflow) {
                 tipMode = 2
                 handler.removeCallbacks(revertTip)
-                views.tip.text = "当前系统亮度 $real 超出你设的 $bMin–$bMax"
+                views.tip.setTextColor(views.book.color("base","notice")); views.tip.text = "当前系统亮度 $real 超出你设的 $bMin–$bMax"
             } else if (tipMode == 2) {
                 tipMode = 0
-                views.tip.text = baseTip
+                views.tip.apply { setTextColor(views.book.color("base","tip")); text=baseTip }
             }
             renderAutoButton()
         }
@@ -484,7 +483,7 @@ setOnTouchListener { _, _ -> floating || hiding }
             if (tipMode == 2) {
                 // 用户开始手动控制，超范围提示收起来
                 tipMode = 0
-                views.tip.text = baseTip
+                views.tip.apply { setTextColor(views.book.color("base","tip")); text=baseTip }
             }
         }
         views.brightnessBar.onStopTracking = {
@@ -544,29 +543,9 @@ setOnTouchListener { _, _ -> floating || hiding }
         }
 
         fun renderStreamTints() {
-            // v1.10.1：用户自定义了图标颜色时，选中的流图标也用他的颜色（之前被强制成反色白/黑）
-            val hasCustomIconColor = Prefs.iconColor(this) >= 0
-            views.streamButtons.forEachIndexed { index, icon ->
-                val selected = index == streamIndex
-                // v1.8：选中的流 = 实底高亮块 + 反色图标；其它 = 透明 + 灰图标（分段胶囊底）
-                icon.imageTintList = ColorStateList.valueOf(
-                    if (selected) {
-                        if (hasCustomIconColor) views.idleColor else views.onAccentColor
-                    } else {
-                        views.idleColor
-                    }
-                )
-                icon.background = if (selected) {
-                    GradientDrawable().apply {
-                        cornerRadius = views.streamPillRadiusPx.toFloat()
-                        setColor(views.accentColor)
-                    }
-                } else {
-                    null
-                }
-            }
+            views.streamButtons.forEachIndexed { i,button -> views.book.icon(button,streams[i],i==streamIndex) }
+            views.book.style(views.volumeBar,views.book.volumeId(streamIndex))
         }
-
         fun bindStream(index: Int) {
             flushVolumeNow()
             streamIndex = index.coerceIn(0, DeviceControls.VOLUME_STREAMS.lastIndex)
@@ -613,24 +592,12 @@ setOnTouchListener { _, _ -> floating || hiding }
 
         // ---------- v1.7：第二行系统模式图标（深色 / 护眼 / 静音 / 勿扰） ----------
         fun renderModeButtons() {
-            val accent = views.accentColor
-            val idle = views.idleColor
-            views.darkModeButton.imageTintList =
-                ColorStateList.valueOf(if (DeviceControls.isNightMode(this)) accent else idle)
-            // v1.7.1：勿扰开着时系统会把铃声模式置成静音，两个图标会一起亮。
-            // 这里在勿扰期间不把"静音"算作开启，避免同时高亮。
-            val dndOn = DeviceControls.isDndOn(this)
-            views.silentButton.imageTintList = ColorStateList.valueOf(
-                if (!dndOn && DeviceControls.isSilent(this)) accent else idle
-            )
-            views.dndButton.imageTintList =
-                ColorStateList.valueOf(if (dndOn) accent else idle)
-            val eyeSupported = DeviceControls.eyeCareSupported(this)
-            // 护眼：系统不支持就置灰（点了会有一行提示）
-            views.eyeCareButton.alpha = if (eyeSupported) 1f else 0.35f
-            views.eyeCareButton.imageTintList = ColorStateList.valueOf(
-                if (eyeSupported && DeviceControls.isEyeCareOn(this)) accent else idle
-            )
+            val dnd=DeviceControls.isDndOn(this)
+            val eye=DeviceControls.eyeCareSupported(this)
+            views.book.icon(views.darkModeButton,"dark",DeviceControls.isNightMode(this))
+            views.book.icon(views.silentButton,"silent",!dnd && DeviceControls.isSilent(this))
+            views.book.icon(views.dndButton,"dnd",dnd)
+            views.book.icon(views.eyeCareButton,"eye",eye && DeviceControls.isEyeCareOn(this),eye)
         }
         renderModeButtons()
 
@@ -785,7 +752,7 @@ setOnTouchListener { _, _ -> floating || hiding }
             Prefs.rememberFloat(this, floating)
             if (writable) {
                 baseTip = if (floating) "已悬浮 · 下滑面板收起" else getString(R.string.panel_tip)
-                if (tipMode == 0) views.tip.text = baseTip
+                if (tipMode == 0) views.tip.apply { setTextColor(views.book.color("base","tip")); text=baseTip }
             }
             renderPin(views)
             revealBackdrop(!floating)

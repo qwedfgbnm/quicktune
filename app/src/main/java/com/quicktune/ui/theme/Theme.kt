@@ -27,7 +27,7 @@ private val LightColorScheme = lightColorScheme(
 /** v1.10：预设主题配色（一组 primary 种子色，深浅配色由 [schemeFromSeed] 自动推出） */
 data class ThemePreset(val id: String, val name: String, val seed: Int)
 
-val THEME_PRESETS = listOf(
+val THEME_PRESETS = com.quicktune.spectra.map { ThemePreset(it.id,it.title,it.seed or 0xff000000.toInt()) } + listOf(
     ThemePreset("blue", "海蓝", 0xFF1565C0.toInt()),
     ThemePreset("green", "森绿", 0xFF2E7D32.toInt()),
     ThemePreset("amber", "琥珀橙", 0xFFB26A00.toInt()),

@@ -119,7 +119,14 @@ fun PaletteLibrary(list: List<SavedTheme>, current: SavedTheme, refresh: () -> U
                         }
                     }
                     Row(Modifier.padding(horizontal=10.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-                        (listOf(t.color)+t.colors.filterIndexed { j,rgb -> j!=1 && rgb>=0 }).forEach { rgb ->
+                        val hues=remember(t){
+                            val book=Recipe.parse(t.recipe)
+                            val palette=spectra.find { it.id==t.preset }?.hues(t.mode=="dark")
+                            val seed=com.quicktune.ui.theme.THEME_PRESETS.find { it.id==t.preset }?.seed ?: t.color
+                            val base=palette ?: (listOf(seed)+t.colors.filterIndexed { j,rgb -> j!=1 && rgb>=0 })
+                            (book.overrides.values.flatMap { it.stops }+base).distinct().take(5)
+                        }
+                        hues.forEach { rgb ->
                             Box(Modifier.size(18.dp).background(Color(rgb or 0xFF000000.toInt()),CircleShape))
                         }
                     }

@@ -55,14 +55,16 @@ class PanelViews(
     val streamPillRadiusPx: Int,
     /** 高亮底色上的图标颜色（自动取黑/白，保证看得清） */
     val onAccentColor: Int,
-)
+) {
+    internal lateinit var book: PaintBook
+}
 
 object PanelLayout {
 
     private const val ACCENT_DARK = 0xFF4FC3F7.toInt()
     private const val ACCENT_LIGHT = 0xFF1E88E5.toInt()
 
-    fun create(context: Context): PanelViews {
+    fun create(context: Context, previewDark:Boolean?=null): PanelViews {
         val density = context.resources.displayMetrics.density
         fun dp(value: Int): Int = (value * density).toInt()
 
@@ -74,7 +76,7 @@ object PanelLayout {
             Prefs.THEME_PRESET_CUSTOM -> Prefs.themeCustomColor(context)
             else -> THEME_PRESETS.firstOrNull { it.id == Prefs.themePreset(context) }?.seed
         }
-        val themeDark = when (Prefs.themeMode(context)) {
+        val themeDark = previewDark ?: when (Prefs.themeMode(context)) {
             Prefs.THEME_LIGHT -> false
             Prefs.THEME_DARK -> true
             else -> (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
@@ -392,7 +394,10 @@ object PanelLayout {
             idleColor = idleIconColor,
             streamPillRadiusPx = dp(15),
             onAccentColor = onAccent
-        )
+        ).also { views ->
+            views.book=PaintBook(themeDark,Recipe.parse(Prefs.recipe(context)),Prefs.themePreset(context))
+            views.book.setup(context,views,cardArgb)
+        }
     }
 
     private fun buildCapsuleBar(

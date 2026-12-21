@@ -6,8 +6,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 data class SavedTheme(val name: String, val color: Int, val mode: String,
-    val preset: String = Prefs.THEME_PRESET_CUSTOM, val colors: List<Int> = emptyList()) {
+    val preset: String = Prefs.THEME_PRESET_CUSTOM, val colors: List<Int> = emptyList(), val recipe:String="", val shade:Int=-1) {
     fun restore(c: Context) {
+        Prefs.saveRecipe(c,recipe)
+        if(shade in 0..255) Prefs.setDimAlpha(c,shade)
         if (colors.size != 5) return
         Prefs.setCardColor(c,colors[0]); Prefs.setCardAlpha(c,colors[1]); if (colors[2] < 0) Prefs.setSliderAuto(c) else Prefs.setSliderColor(c,colors[2])
         if (colors[3] < 0) Prefs.setIconAuto(c) else Prefs.setIconColor(c,colors[3]); if (colors[4] < 0) Prefs.setHighlightAuto(c) else Prefs.setHighlightColor(c,colors[4])
@@ -15,7 +17,7 @@ data class SavedTheme(val name: String, val color: Int, val mode: String,
 }
 fun encodeThemes(list: List<SavedTheme>) = JSONArray().apply {
     list.forEach { t -> put(JSONObject().put("name",t.name).put("mode",t.mode).put("preset",t.preset)
-        .put("color",t.color).put("colors",JSONArray(t.colors))) }
+        .put("color",t.color).put("colors",JSONArray(t.colors)).put("recipe",t.recipe).put("shade",t.shade)) }
 }.toString()
 fun decodeThemes(text: String): List<SavedTheme> {
     val a = JSONArray(text)
@@ -26,7 +28,7 @@ fun decodeThemes(text: String): List<SavedTheme> {
         val color = if (o.get("color") is String) android.graphics.Color.parseColor(o.getString("color")) else o.getInt("color")
         SavedTheme(o.getString("name").also { require(it.isNotBlank()) }, color and 0xFFFFFF,
             o.optString("mode",Prefs.THEME_SYSTEM).also { require(it in listOf("system","light","dark")) },
-            o.optString("preset",Prefs.THEME_PRESET_CUSTOM),colors)
+            o.optString("preset",Prefs.THEME_PRESET_CUSTOM),colors,o.optString("recipe","").also { Recipe.parse(it) },o.optInt("shade",-1))
     }
 }
 
@@ -463,10 +465,14 @@ object Prefs {
     }
 
     /** 本地配色库，兼容旧版主色记录 */
-    fun savedThemes(context: Context): List<SavedTheme> {
+    private var cachedThemes:Pair<String,List<SavedTheme>>?=null
+    @Synchronized fun savedThemes(context: Context): List<SavedTheme> {
         val raw = sp(context).getString(KEY_SAVED_THEMES, "") ?: ""
         if (raw.isEmpty()) return emptyList()
-        return runCatching { decodeThemes(raw) }.getOrDefault(emptyList())
+        cachedThemes?.let { if(it.first==raw) return it.second }
+        val result=runCatching { decodeThemes(raw) }.getOrDefault(emptyList())
+        cachedThemes=raw to result
+        return result
     }
 
     fun addSavedTheme(context: Context, theme: SavedTheme): Boolean {
@@ -496,6 +502,8 @@ object Prefs {
     fun layout(c: Context, radius: Int = radius(c), inset: Int = inset(c), drag: Boolean = drag(c)) {
         sp(c).edit().putInt("radius",radius).putInt("inset",inset).putBoolean("drag",drag).apply()
     }
+    fun recipe(c: Context) = sp(c).getString("paint_recipe","").orEmpty()
+    fun saveRecipe(c: Context, raw:String) = sp(c).edit().putString("paint_recipe",raw).apply()
     fun launchMode(c: Context) = sp(c).getInt("open_mode",0)
     fun showPin(c: Context) = sp(c).getBoolean("show_pin",true)
     fun delayMs(c: Context) = sp(c).getInt("hide_delay",280).coerceIn(0,3000)
@@ -511,8 +519,8 @@ object Prefs {
     }
     fun reset(c: Context, group: String) {
         val keys = when(group) {
-            "APPEARANCE" -> listOf("radius","inset",KEY_DIM_ALPHA,KEY_DIM_ALPHA_LEGACY,KEY_BLUR_LEVEL,KEY_CARD_ALPHA,KEY_CARD_ALPHA_LEGACY,KEY_CARD_COLOR,KEY_SLIDER_COLOR,KEY_ICON_COLOR,KEY_HIGHLIGHT_COLOR,KEY_SHOW_ICONS,KEY_SHOW_LABELS,KEY_SWAP_SLIDERS,KEY_TRACK_HEIGHT,KEY_ICON_SIZE,KEY_BOTTOM_GAP_AUTO,KEY_BOTTOM_GAP_PX)
-            "THEME" -> listOf(KEY_THEME_MODE,KEY_THEME_PRESET,KEY_THEME_CUSTOM)
+            "APPEARANCE" -> listOf("radius","inset",KEY_BLUR_LEVEL,KEY_SHOW_ICONS,KEY_SHOW_LABELS,KEY_SWAP_SLIDERS,KEY_TRACK_HEIGHT,KEY_ICON_SIZE,KEY_BOTTOM_GAP_AUTO,KEY_BOTTOM_GAP_PX)
+            "THEME" -> listOf("paint_recipe",KEY_DIM_ALPHA,KEY_DIM_ALPHA_LEGACY,KEY_CARD_ALPHA,KEY_CARD_ALPHA_LEGACY,KEY_CARD_COLOR,KEY_SLIDER_COLOR,KEY_ICON_COLOR,KEY_HIGHLIGHT_COLOR,KEY_THEME_MODE,KEY_THEME_PRESET,KEY_THEME_CUSTOM)
             "BEHAVIOR" -> listOf("drag",KEY_AUTO_HIDE,KEY_SLIDER_MODE,KEY_RELATIVE_SCALE,"open_mode","show_pin","hide_delay","last_float")
             "ANIMATION" -> listOf(KEY_ANIM_MODE,KEY_HAPTIC_TAP,KEY_HAPTIC_DRAG)
             "PERMISSIONS" -> listOf(KEY_AUTO_START)

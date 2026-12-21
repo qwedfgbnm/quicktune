@@ -4,7 +4,7 @@
 
 ## 一、AI 生成声明
 
-本软件「快捷调节（QuickTune）」的全部代码、文档与提交记录**均由 AI 生成**（工具：Operit，此前模型：deepseek-v4-flash，v1.11.0：OpenAI ChatGPT），**未经人工逐行审阅**。请在充分了解风险后自行决定是否使用。
+本软件「快捷调节（QuickTune）」的全部代码、文档与提交记录**均由 AI 生成**（工具：Operit，此前模型：deepseek-v4-flash，v1.11.0、v1.12.0：OpenAI ChatGPT），**未经人工逐行审阅**。请在充分了解风险后自行决定是否使用。
 
 ## 二、系统风险警示
 

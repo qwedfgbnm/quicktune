@@ -22,9 +22,10 @@ object Backup {
      * v5（App 1.6 起）：加入四条音量流各自的调节范围 volumeRanges。
      * v6（App 1.7 起）：加入滑块互换 swapSliders、亮度曲线 brightnessGammaPct。
      * v7（App 1.9 起）：加入图标颜色/大小、胶囊粗细、两个振动开关。
+     * v9：悬浮模式和配色库；v10：深浅独立组件覆盖、渐变与分音量流颜色。
      * v8（App 1.10 起）：加入选中高亮色、滑块操作方式/灵敏度、模糊强度、主题配色/保存的配色。
      */
-    const val FORMAT_VERSION = 9
+    const val FORMAT_VERSION = 10
 
     fun defaultFileName(): String {
         val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
@@ -45,6 +46,7 @@ object Backup {
             put("showLabels", Prefs.showLabels(context))
             put("showIcons", Prefs.showIcons(context))
             put("showSystemVolumeUi", Prefs.showSystemVolumeUi(context))
+            put("paintRecipe",Prefs.recipe(context))
             put("themeMode", Prefs.themeMode(context))
             val slider = Prefs.sliderColor(context)
             put(
@@ -122,6 +124,7 @@ object Backup {
             val root = JSONObject(text)
             val settings = root.optJSONObject("settings") ?: return false
             // 老备份（v1）里透明度是 0..100 的百分比，要换算成 0..255 的 alpha
+            val recipe = settings.optString("paintRecipe","").also { Recipe.parse(it) }
             val palettes = settings.optJSONArray("savedThemes")?.let { decodeThemes(it.toString()) }
             val legacyAlpha = root.optInt("backupVersion", 1) < 2
             fun alphaValue(raw: Int): Int =
@@ -245,6 +248,7 @@ object Backup {
                 runCatching { Color.parseColor(themeHex) }
                     .onSuccess { Prefs.setThemeCustomColor(context, it and 0xFFFFFF) }
             }
+            Prefs.saveRecipe(context,recipe)
             palettes?.let { Prefs.setSavedThemes(context, it) }
             if (settings.has("sliderColor")) {
                 val hex = settings.optString("sliderColor", "")

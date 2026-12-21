@@ -221,6 +221,7 @@ private data class UiState(
     val radius: Int=24, val inset: Int=16, val drag: Boolean=true,
     val openMode: Int=0, val showPin: Boolean=true, val delayMs: Int=280,
     val blurLevel: Int = 0,
+    val studioRecipe:String="",
     val savedThemes: List<SavedTheme> = emptyList(),
     val themeMode: String = Prefs.THEME_DEFAULT,
 ) {
@@ -281,6 +282,7 @@ private fun readState(context: Context): UiState {
         radius=Prefs.radius(context), inset=Prefs.inset(context), drag=Prefs.drag(context),
         openMode=Prefs.launchMode(context), showPin=Prefs.showPin(context), delayMs=Prefs.delayMs(context),
         blurLevel = Prefs.blurLevel(context),
+        studioRecipe=Prefs.recipe(context),
         savedThemes = Prefs.savedThemes(context),
         themeMode = Prefs.themeMode(context),
     )
@@ -299,13 +301,6 @@ private val ANIM_OPTIONS = listOf(
     Triple(Prefs.ANIM_FADE, "淡入淡出", "蒙层和面板一起渐显渐隐"),
     Triple(Prefs.ANIM_SLIDE, "底部上滑（默认）", "面板从屏幕底部滑上来，收起时滑回去"),
     Triple(Prefs.ANIM_SCALE, "缩放淡入", "面板由小放大并渐显"),
-)
-
-/** 深色模式三选一 */
-private val THEME_OPTIONS = listOf(
-    Triple(Prefs.THEME_SYSTEM, "跟随系统（默认）", "系统是深色就深色，否则浅色"),
-    Triple(Prefs.THEME_LIGHT, "始终浅色", "设置页一直是浅色"),
-    Triple(Prefs.THEME_DARK, "始终深色", "设置页一直是深色"),
 )
 
 /** 设置页的二级页面（v1.5 起：一级是目录，点进去才展开细节） */
@@ -406,6 +401,18 @@ private fun SettingsScreen(
     }
 
     val refresh = { state = readState(context) }
+    if(page==SettingsPage.THEME){
+        val snapshot=SavedTheme("",themeCustom and 0xffffff,themeMode,themePreset,
+            listOf(state.cardColor,state.cardAlpha,state.sliderColor,state.iconColor,state.highlightColor),state.studioRecipe,state.dimAlpha)
+        ColorStudio(modifier,state.savedThemes,snapshot,{ t ->
+            if(t!=snapshot){
+                t.restore(context)
+                onApplyTheme(t.mode,t.preset,t.color)
+            }
+            refresh()
+        }){page=SettingsPage.MAIN}
+        return
+    }
 
     if (page == SettingsPage.MAIN) {
         MainPage(
@@ -448,14 +455,13 @@ private fun SettingsScreen(
             if(all || page==SettingsPage.PERMISSIONS) PanelService.startResident(context)
             onApplyTheme(Prefs.themeMode(context),Prefs.themePreset(context),Prefs.themeCustomColor(context)); refresh(); resetting=false
         }) { Text("重置") }}, dismissButton={ TextButton({resetting=false}) { Text("取消") } })
-        if (page==SettingsPage.APPEARANCE || page==SettingsPage.THEME) {
+        if (page==SettingsPage.APPEARANCE) {
             Text("面板预览 · 示例数值")
             androidx.compose.runtime.key(state,themePreset,themeCustom,themeMode) {
                 androidx.compose.ui.viewinterop.AndroidView(factory={ c ->
                     val v = PanelLayout.create(c)
                     v.root.removeView(v.panel)
                     v.panel.layoutParams=android.view.ViewGroup.LayoutParams(-1,-2)
-                    v.pin.setColorFilter(v.idleColor)
                     v.tip.text = "仅预览 · 不改变系统数值"
                     listOf(v.brightnessBar,v.volumeBar).forEachIndexed { i,b ->
                         b.maxProgress=100; b.progress=if(i==0) 65 else 35; b.valueText=if(state.valueMode=="none") "" else "${b.progress}%"
@@ -541,15 +547,7 @@ private fun SettingsScreen(
                 RangeContent(context,state,refresh)
             }
             SettingsPage.BEHAVIOR -> BehaviorContent(context, state, refresh)
-            SettingsPage.THEME -> ThemeContent(
-                context = context,
-                state = state,
-                themeMode = themeMode,
-                themePreset = themePreset,
-                themeCustom = themeCustom,
-                onApplyTheme = onApplyTheme,
-                refresh = refresh,
-            )
+            SettingsPage.THEME -> Unit
             SettingsPage.BACKUP -> BackupContent(
                 onExport = { exportLauncher.launch(Backup.defaultFileName()) },
                 onImport = {
@@ -572,7 +570,9 @@ private fun MainPage(
     scrollState: ScrollState,
     onOpen: (SettingsPage) -> Unit,
 ) {
-    val panelColorHex = String.format("#%06X", state.cardColor and 0xFFFFFF)
+    val preset=Prefs.themePreset(context)
+    val title=THEME_PRESETS.find { it.id==preset }?.name ?: if(preset=="custom") "自选主色" else "默认"
+    val mode=when(state.themeMode){"light"->"浅色";"dark"->"深色";else->"跟随系统"}
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -586,7 +586,7 @@ private fun MainPage(
             fontWeight = FontWeight.Bold
         )
         Text(
-            text = "v1.11.0",
+            text = "v1.12.0",
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -625,8 +625,8 @@ private fun MainPage(
         }
 
         Text("个性化",color=MaterialTheme.colorScheme.primary)
-        NavRow("主题与配色","深浅模式 · 我的配色 ${state.savedThemes.size} · 导入导出") { onOpen(SettingsPage.THEME) }
-        NavRow("面板外观","背景 · 图标 · 滑块 · 位置") { onOpen(SettingsPage.APPEARANCE) }
+        NavRow("主题与配色","${title} · $mode · 我的配色 ${state.savedThemes.size} · 导入导出") { onOpen(SettingsPage.THEME) }
+        NavRow("面板外观","布局 · 尺寸 · 位置 · 模糊") { onOpen(SettingsPage.APPEARANCE) }
         NavRow("动画与反馈","过渡效果 · 振动") { onOpen(SettingsPage.ANIMATION) }
         Text("功能",color=MaterialTheme.colorScheme.primary)
         NavRow("操作与交互","悬浮模式 · 自动收起 · 滑动方式") { onOpen(SettingsPage.BEHAVIOR) }
@@ -637,12 +637,6 @@ private fun MainPage(
         NavRow("关于 QuickTune","版本 · 项目主页 · 免责声明") { onOpen(SettingsPage.ABOUT) }
     }
 }
-
-private fun animModeLabel(mode: String): String =
-    ANIM_OPTIONS.firstOrNull { it.first == mode }?.second ?: mode
-
-private fun themeModeLabel(mode: String): String =
-    THEME_OPTIONS.firstOrNull { it.first == mode }?.second ?: mode
 
 /** 一级目录里的条目：标题 + 副标题 + › */
 @Composable
@@ -813,18 +807,8 @@ private fun AppearanceContent(context: Context, state: UiState, refresh: () -> U
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text("蒙层与面板", fontWeight = FontWeight.SemiBold)
+            Text("背景效果", fontWeight = FontWeight.SemiBold)
 
-            NumberFieldSlider(
-                title = "蒙层不透明度（0–255）",
-                value = state.dimAlpha,
-                range = 0..255,
-                note = "0 = 完全透明（等于没有遮罩），255 = 纯黑遮住整屏",
-                onChange = { v ->
-                    Prefs.setDimAlpha(context, v)
-                    refresh()
-                }
-            )
 
             // v1.10：空白处背景模糊（Android 12+，部分 ROM 不支持会自动忽略）
             NumberFieldSlider(
@@ -839,32 +823,6 @@ private fun AppearanceContent(context: Context, state: UiState, refresh: () -> U
             )
 
 
-            Text("面板颜色", fontSize = 15.sp)
-            ColorPalette(
-                selected = state.cardColor,
-                onPick = { color ->
-                    Prefs.setCardColor(context, color)
-                    refresh()
-                }
-            )
-            HexColorField(
-                rgb = state.cardColor,
-                onApply = { rgb ->
-                    Prefs.setCardColor(context, rgb)
-                    refresh()
-                }
-            )
-
-            NumberFieldSlider(
-                title = "面板不透明度（0–255）",
-                value = state.cardAlpha,
-                range = 0..255,
-                note = "0 = 面板看不见（只剩滑块），255 = 完全不透明",
-                onChange = { v ->
-                    Prefs.setCardAlpha(context, v)
-                    refresh()
-                }
-            )
         }
     }
 
@@ -887,51 +845,6 @@ private fun AppearanceContent(context: Context, state: UiState, refresh: () -> U
                 }
             )
 
-
-            Text("滑块颜色", fontSize = 15.sp)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = if (state.sliderColor < 0) {
-                        "当前：跟随面板（浅色面板自动用深蓝，深色面板用亮蓝）"
-                    } else {
-                        String.format("#%06X", state.sliderColor and 0xFFFFFF)
-                    },
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f)
-                )
-                TextButton(
-                    onClick = {
-                        if (state.sliderColor < 0) {
-                            Prefs.setSliderColor(context, 0x4FC3F7)
-                        } else {
-                            Prefs.setSliderAuto(context)
-                        }
-                        refresh()
-                    }
-                ) {
-                    Text(if (state.sliderColor < 0) "改为自选" else "改回自动")
-                }
-            }
-            if (state.sliderColor >= 0) {
-                ColorPalette(
-                    selected = state.sliderColor and 0xFFFFFF,
-                    onPick = { color ->
-                        Prefs.setSliderColor(context, color)
-                        refresh()
-                    },
-                    colors = Prefs.ICON_COLORS
-                )
-                HexColorField(
-                    rgb = state.sliderColor and 0xFFFFFF,
-                    onApply = { rgb ->
-                        Prefs.setSliderColor(context, rgb)
-                        refresh()
-                    }
-                )
-            }
-
-            HorizontalDivider()
 
             ToggleRow(
                 title = "显示滑块图标",
@@ -974,92 +887,6 @@ private fun AppearanceContent(context: Context, state: UiState, refresh: () -> U
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text("图标", fontWeight = FontWeight.SemiBold)
-            Text("图标颜色", fontSize = 15.sp)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = if (state.iconColor < 0) {
-                        "当前：自动（未选中跟随面板深浅，选中/开启用强调色）"
-                    } else {
-                        "当前：" + String.format("#%06X", state.iconColor and 0xFFFFFF) +
-                            "（只改未选中/未开启的普通图标；选中高亮仍用强调色）"
-                    },
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f)
-                )
-                TextButton(
-                    onClick = {
-                        if (state.iconColor < 0) {
-                            Prefs.setIconColor(context, 0xFFFFFF)
-                        } else {
-                            Prefs.setIconAuto(context)
-                        }
-                        refresh()
-                    }
-                ) {
-                    Text(if (state.iconColor < 0) "改为自选" else "改回自动")
-                }
-            }
-            if (state.iconColor >= 0) {
-                ColorPalette(
-                    selected = state.iconColor and 0xFFFFFF,
-                    onPick = { color ->
-                        Prefs.setIconColor(context, color)
-                        refresh()
-                    },
-                    colors = Prefs.ICON_COLORS
-                )
-                HexColorField(
-                    rgb = state.iconColor and 0xFFFFFF,
-                    onApply = { rgb ->
-                        Prefs.setIconColor(context, rgb)
-                        refresh()
-                    }
-                )
-            }
-            // v1.10：选中 / 开启时的高亮色
-            Text("选中 / 开启高亮色", fontSize = 15.sp)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = if (state.highlightColor < 0) {
-                        "当前：自动（深色面板用亮蓝，浅色面板用深蓝）"
-                    } else {
-                        "当前：" + String.format("#%06X", state.highlightColor and 0xFFFFFF)
-                    },
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f)
-                )
-                TextButton(
-                    onClick = {
-                        if (state.highlightColor < 0) {
-                            Prefs.setHighlightColor(context, 0xFF4FC3F7.toInt())
-                        } else {
-                            Prefs.setHighlightAuto(context)
-                        }
-                        refresh()
-                    }
-                ) {
-                    Text(if (state.highlightColor < 0) "改为自选" else "改回自动")
-                }
-            }
-            if (state.highlightColor >= 0) {
-                ColorPalette(
-                    selected = state.highlightColor and 0xFFFFFF,
-                    onPick = { color ->
-                        Prefs.setHighlightColor(context, color)
-                        refresh()
-                    },
-                    colors = Prefs.ICON_COLORS
-                )
-                HexColorField(
-                    rgb = state.highlightColor and 0xFFFFFF,
-                    onApply = { rgb ->
-                        Prefs.setHighlightColor(context, rgb)
-                        refresh()
-                    }
-                )
-            }
             NumberFieldSlider(
                 title = "图标大小（dp）",
                 value = state.iconSizeDp,
@@ -1346,158 +1173,6 @@ private fun AnimationContent(context: Context,state: UiState, refresh: () -> Uni
     }
 }
 
-@Composable
-private fun ThemeContent(
-    context: Context,
-    state: UiState,
-    themeMode: String,
-    themePreset: String,
-    themeCustom: Int,
-    onApplyTheme: (mode: String, preset: String, custom: Int) -> Unit,
-    refresh: () -> Unit,
-) {
-    val currentMode = state.themeMode
-    val currentPreset = Prefs.themePreset(context)
-    val currentCustom = Prefs.themeCustomColor(context)
-
-    fun apply(mode: String = currentMode, preset: String = currentPreset, custom: Int = currentCustom) {
-        onApplyTheme(mode, preset, custom)
-        refresh()
-    }
-
-    // ---- 深浅 ----
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Text(
-                text = "预设和自定义主题会覆盖面板配色。选择默认主题可使用面板单独设置的颜色。",
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            THEME_OPTIONS.forEach { (mode, label, desc) ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { apply(mode = mode) }
-                        .padding(vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    RadioButton(
-                        selected = themeMode == mode,
-                        onClick = { apply(mode = mode) }
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(label, fontSize = 15.sp)
-                        Text(
-                            text = desc,
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    // ---- 配色预设 ----
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Text("主题配色", fontWeight = FontWeight.SemiBold)
-            Text(
-                text = "选中一套搭配好的配色，设置页整体会跟着换色（会关闭系统动态取色）",
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            // 默认（跟随系统取色）
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { apply(preset = Prefs.THEME_PRESET_DEFAULT) }
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                RadioButton(
-                    selected = themePreset == Prefs.THEME_PRESET_DEFAULT,
-                    onClick = { apply(preset = Prefs.THEME_PRESET_DEFAULT) }
-                )
-                Box(
-                    modifier = Modifier
-                        .size(22.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
-                )
-                Text("默认（跟随系统）", fontSize = 15.sp, modifier = Modifier.padding(start = 10.dp))
-            }
-
-            THEME_PRESETS.forEach { preset ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { apply(preset = preset.id) }
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    RadioButton(
-                        selected = themePreset == preset.id,
-                        onClick = { apply(preset = preset.id) }
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF000000.toInt() or (preset.seed and 0xFFFFFF)))
-                    )
-                    Text(preset.name, fontSize = 15.sp, modifier = Modifier.padding(start = 10.dp))
-                }
-            }
-
-            // 自定义主色
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { apply(preset = Prefs.THEME_PRESET_CUSTOM) }
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                RadioButton(
-                    selected = themePreset == Prefs.THEME_PRESET_CUSTOM,
-                    onClick = { apply(preset = Prefs.THEME_PRESET_CUSTOM) }
-                )
-                Box(
-                    modifier = Modifier
-                        .size(22.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF000000.toInt() or (themeCustom and 0xFFFFFF)))
-                )
-                Text("自定义主色", fontSize = 15.sp, modifier = Modifier.padding(start = 10.dp))
-            }
-            if (themePreset == Prefs.THEME_PRESET_CUSTOM) {
-                ColorPalette(
-                    selected = themeCustom and 0xFFFFFF,
-                    onPick = { color -> apply(preset = Prefs.THEME_PRESET_CUSTOM, custom = color) },
-                    colors = Prefs.ICON_COLORS
-                )
-                HexColorField(
-                    rgb = themeCustom and 0xFFFFFF,
-                    onApply = { rgb -> apply(preset = Prefs.THEME_PRESET_CUSTOM, custom = rgb) }
-                )
-            }
-        }
-    }
-
-    val seed = THEME_PRESETS.firstOrNull { it.id == currentPreset }?.seed ?: currentCustom
-    PaletteLibrary(state.savedThemes, SavedTheme("",seed and 0xFFFFFF,currentMode,currentPreset,
-        listOf(state.cardColor,state.cardAlpha,state.sliderColor,state.iconColor,state.highlightColor)),refresh) {
-        it.restore(context)
-        apply(it.mode,it.preset,it.color)
-    }
-}
 
 @Composable
 private fun BackupContent(onExport: () -> Unit, onImport: () -> Unit) {
@@ -1527,7 +1202,7 @@ private fun BackupContent(onExport: () -> Unit, onImport: () -> Unit) {
 @Composable
 private fun AboutContent(onShowDisclaimer: () -> Unit) {
     val context = LocalContext.current
-    Text("QuickTune 1.11 · Operit / OpenAI ChatGPT（AI 生成）")
+    Text("QuickTune 1.12 · Operit / OpenAI ChatGPT（AI 生成）")
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -1716,96 +1391,6 @@ private fun NumberFieldSlider(
             )
         }
     }
-}
-
-/** 8 色色板 */
-@Composable
-private fun ColorPalette(
-    selected: Int,
-    onPick: (Int) -> Unit,
-    colors: List<Int> = Prefs.CARD_COLORS,
-) {
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        colors.forEach { color ->
-            val isSelected = (selected and 0xFFFFFF) == color
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF000000.toInt() or color))
-                    .border(
-                        width = if (isSelected) 3.dp else 1.dp,
-                        color = if (isSelected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.outlineVariant
-                        },
-                        shape = CircleShape
-                    )
-                    .clickable { onPick(color) }
-            )
-        }
-    }
-}
-
-/** 十六进制颜色输入（只支持 #RGB / #RRGGBB，不支持 8 位） */
-@Composable
-private fun HexColorField(rgb: Int, onApply: (Int) -> Unit) {
-    var text by remember { mutableStateOf(String.format("#%06X", rgb and 0xFFFFFF)) }
-    var error by remember { mutableStateOf<String?>(null) }
-
-    // 别处（点色板 / 恢复备份）把颜色改了，输入框跟着刷新
-    LaunchedEffect(rgb) {
-        text = String.format("#%06X", rgb and 0xFFFFFF)
-        error = null
-    }
-
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        OutlinedTextField(
-            value = text,
-            onValueChange = { input ->
-                text = input.take(7)
-                error = null
-            },
-            singleLine = true,
-            label = { Text("十六进制") },
-            isError = error != null,
-            modifier = Modifier.weight(1f)
-        )
-        TextButton(
-            onClick = {
-                val parsed = parseHexRgb(text)
-                if (parsed == null) {
-                    error = "只支持 #RGB 或 #RRGGBB（6 位，不支持 8 位）"
-                } else {
-                    onApply(parsed)
-                    text = String.format("#%06X", parsed)
-                    error = null
-                }
-            }
-        ) { Text("应用") }
-    }
-    if (error != null) {
-        Text(
-            text = error ?: "",
-            fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.error
-        )
-    }
-}
-
-/** #RGB / #RRGGBB → RGB（失败返回 null） */
-private fun parseHexRgb(input: String): Int? {
-    var s = input.trim().removePrefix("#")
-    if (s.length == 3) {
-        s = s.map { "$it$it" }.joinToString("")
-    }
-    if (s.length != 6) return null
-    if (s.any { it !in '0'..'9' && it.lowercaseChar() !in 'a'..'f' }) return null
-    return s.toLong(16).toInt() and 0xFFFFFF
 }
 
 @Composable

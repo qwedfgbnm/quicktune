@@ -269,6 +269,42 @@ class CapsuleSeekBar(context: Context) : View(context) {
         setMeasuredDimension(width, resolveSize(wantHeight, heightMeasureSpec))
     }
 
+    private var fillBrush: Brush? = null
+    private var trackBrush: Brush? = null
+    private var border=0
+    private var labels=0
+    private var litLabels=0
+    private var lastStyle:Map<String,Ink>?=null
+    private var recoloring:ValueAnimator?=null
+    internal fun recolor(next:Map<String,Ink>) {
+        val previous=lastStyle
+        if(next==previous) return
+        recoloring?.cancel()
+        lastStyle=next
+        fun install(style:Map<String,Ink>) {
+            fun c(key:String)=style.getValue(key).first
+            fillBrush=Brush(style.getValue("fill"));trackBrush=Brush(style.getValue("track"))
+            iconColor=c("icon");onFillIconColor=c("covered");labels=c("label");litLabels=c("litLabel")
+            valueColor=c("value");onFillValueColor=c("litValue");border=c("edge")
+            invalidate()
+        }
+        if(previous==null || !isAttachedToWindow) install(next) else {
+            recoloring=ValueAnimator.ofFloat(0f,1f).apply {
+                duration=175
+                addUpdateListener { anim ->
+                    val f=anim.animatedFraction
+                    if(f>=1f) install(next) else install(next.mapValues { (k,dst) ->
+                        val src=previous.getValue(k)
+                        val shape=if(src.stops.size>dst.stops.size) src else dst
+                        shape.copy(stops=shape.stops.indices.map { i ->
+                            androidx.core.graphics.ColorUtils.blendARGB(src.stops[i.coerceAtMost(src.stops.lastIndex)],dst.stops[i.coerceAtMost(dst.stops.lastIndex)],f)
+                        })
+                    })
+                }
+                start()
+            }
+        }
+    }
     override fun onDraw(canvas: Canvas) {
         val trackH = trackHeightPx
         val radius = trackH / 2f
@@ -277,9 +313,8 @@ class CapsuleSeekBar(context: Context) : View(context) {
         val bottom = centerY + radius
         val w = width.toFloat()
 
-        // 轨道
-        paint.color = trackColor
-        rect.set(0f, top, w, bottom)
+        trackBrush?.use(paint,w,trackH.toFloat(),top)
+        rect.set(0f,top,w,bottom)
         canvas.drawRoundRect(rect, radius, radius, paint)
 
         // 已填充部分：用连续的 visualFraction（v1.8：不再按整数档位重建，拖动更顺）
@@ -289,15 +324,22 @@ class CapsuleSeekBar(context: Context) : View(context) {
         // 档位少的流（通话 0–15）或小数值也能拖出"只有几像素"的填充，0→1 不再一下蹦一大块
         val fillWidth = (w * fraction).coerceIn(0f, w)
         if (fillWidth > 0f) {
-            paint.color = fillColor
+            paint.color=fillColor
+            fillBrush?.let { it.use(paint,if(it.ink.stretch) fillWidth else w,trackH.toFloat(),top) }
             val save = canvas.save()
             trackPath.reset()
-            trackPath.addRoundRect(RectF(0f, top, w, bottom), radius, radius, Path.Direction.CW)
+            trackPath.addRoundRect(rect, radius, radius, Path.Direction.CW)
             canvas.clipPath(trackPath)
             canvas.drawRect(0f, top, fillWidth, bottom, paint)
             canvas.restoreToCount(save)
         }
 
+        paint.shader=null
+        if(border!=0){
+            paint.style=Paint.Style.STROKE;paint.strokeWidth=density;paint.color=border
+            canvas.drawRoundRect(density/2,top+density/2,w-density/2,bottom-density/2,radius,radius,paint)
+            paint.style=Paint.Style.FILL
+        }
         // 左端图标（v1.9：滞回 2dp + 只在状态变化时 setTint，避免在阈值附近白/灰抖来抖去）
         var textStart = iconInsetPx.toFloat()
         icon?.let { d ->
@@ -330,7 +372,7 @@ class CapsuleSeekBar(context: Context) : View(context) {
             } else {
                 if (fillWidth >= textEnd + hyst) labelCoveredState = true
             }
-            textPaint.color = if (labelCoveredState) onFillIconColor else iconColor
+            textPaint.color = if (labelCoveredState) litLabels else labels
             val baseLine = centerY - (textPaint.descent() + textPaint.ascent()) / 2f
             canvas.drawText(labelText.toString(), textStart, baseLine, textPaint)
         }
@@ -352,8 +394,10 @@ class CapsuleSeekBar(context: Context) : View(context) {
         }
     }
 
+    var sampleOnly=false
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (sampleOnly) return super.onTouchEvent(event)
         if (!isEnabled) return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
