@@ -22,8 +22,9 @@ object Backup {
      * v5（App 1.6 起）：加入四条音量流各自的调节范围 volumeRanges。
      * v6（App 1.7 起）：加入滑块互换 swapSliders、亮度曲线 brightnessGammaPct。
      * v7（App 1.9 起）：加入图标颜色/大小、胶囊粗细、两个振动开关。
+     * v8（App 1.10 起）：加入选中高亮色、滑块操作方式/灵敏度、模糊强度、主题配色/保存的配色。
      */
-    const val FORMAT_VERSION = 7
+    const val FORMAT_VERSION = 8
 
     fun defaultFileName(): String {
         val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
@@ -81,6 +82,30 @@ object Backup {
             put("trackHeightDp", Prefs.trackHeightDp(context))
             put("hapticTap", Prefs.hapticTap(context))
             put("hapticDrag", Prefs.hapticDrag(context))
+            // v8
+            val highlight = Prefs.highlightColor(context)
+            put(
+                "highlightColor",
+                if (highlight < 0) "" else String.format(Locale.US, "#%06X", highlight and 0xFFFFFF)
+            )
+            put("sliderMode", Prefs.sliderMode(context))
+            put("relativeScalePct", Prefs.relativeScalePct(context))
+            put("tapThrough", Prefs.tapThrough(context))
+            put("blurLevel", Prefs.blurLevel(context))
+            put("themePreset", Prefs.themePreset(context))
+            put(
+                "themeCustomColor",
+                String.format(Locale.US, "#%06X", Prefs.themeCustomColor(context) and 0xFFFFFF)
+            )
+            val savedArr = org.json.JSONArray()
+            Prefs.savedThemes(context).forEach { t ->
+                savedArr.put(org.json.JSONObject().apply {
+                    put("name", t.name)
+                    put("color", String.format(Locale.US, "#%06X", t.color and 0xFFFFFF))
+                    put("mode", t.mode)
+                })
+            }
+            put("savedThemes", savedArr)
         }
         val lastValues = JSONObject().apply {
             put("brightness", Prefs.lastBrightness(context))
@@ -189,6 +214,53 @@ object Backup {
             }
             if (settings.has("hapticDrag")) {
                 Prefs.setHapticDrag(context, settings.optBoolean("hapticDrag", true))
+            }
+            // v8
+            if (settings.has("highlightColor")) {
+                val hex = settings.optString("highlightColor", "")
+                if (hex.isEmpty()) {
+                    Prefs.setHighlightAuto(context)
+                } else {
+                    runCatching { Color.parseColor(hex) }
+                        .onSuccess { Prefs.setHighlightColor(context, it and 0xFFFFFF) }
+                }
+            }
+            if (settings.has("sliderMode")) {
+                Prefs.setSliderMode(context, settings.optString("sliderMode", Prefs.SLIDER_DEFAULT))
+            }
+            if (settings.has("relativeScalePct")) {
+                Prefs.setRelativeScalePct(
+                    context,
+                    settings.optInt("relativeScalePct", Prefs.RELATIVE_SCALE_DEFAULT)
+                )
+            }
+            if (settings.has("tapThrough")) Prefs.setTapThrough(context, settings.getBoolean("tapThrough"))
+            if (settings.has("blurLevel")) {
+                Prefs.setBlurLevel(context, settings.optInt("blurLevel", 0))
+            }
+            if (settings.has("themePreset")) {
+                Prefs.setThemePreset(context, settings.optString("themePreset", Prefs.THEME_PRESET_DEFAULT))
+            }
+            val themeHex = settings.optString("themeCustomColor", "")
+            if (themeHex.isNotEmpty()) {
+                runCatching { Color.parseColor(themeHex) }
+                    .onSuccess { Prefs.setThemeCustomColor(context, it and 0xFFFFFF) }
+            }
+            settings.optJSONArray("savedThemes")?.let { arr ->
+                val list = ArrayList<SavedTheme>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val color = runCatching { Color.parseColor(o.optString("color", "#6750A4")) }
+                        .getOrDefault(0x6750A4) and 0xFFFFFF
+                    list.add(
+                        SavedTheme(
+                            o.optString("name", "我的配色${i + 1}"),
+                            color,
+                            o.optString("mode", Prefs.THEME_SYSTEM)
+                        )
+                    )
+                }
+                Prefs.setSavedThemes(context, list)
             }
             if (settings.has("sliderColor")) {
                 val hex = settings.optString("sliderColor", "")

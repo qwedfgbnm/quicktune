@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.sp
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.quicktune.ui.theme.QuickTuneTheme
+import com.quicktune.ui.theme.THEME_PRESETS
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
@@ -100,19 +101,37 @@ class MainActivity : ComponentActivity() {
             val context = LocalContext.current
             // v1.5：深色模式可以在设置里自选（只影响设置页，悬浮面板用自己设定的颜色）
             var themeMode by remember { mutableStateOf(Prefs.themeMode(context)) }
+            // v1.10：主题配色（预设 / 自定义主色）
+            var themePreset by remember { mutableStateOf(Prefs.themePreset(context)) }
+            var themeCustom by remember { mutableStateOf(Prefs.themeCustomColor(context)) }
             val darkTheme = when (themeMode) {
                 Prefs.THEME_DARK -> true
                 Prefs.THEME_LIGHT -> false
                 else -> isSystemInDarkTheme()
             }
-            QuickTuneTheme(darkTheme = darkTheme) {
+            val seedColor: Int? = when (themePreset) {
+                Prefs.THEME_PRESET_DEFAULT -> null
+                Prefs.THEME_PRESET_CUSTOM -> themeCustom
+                else -> THEME_PRESETS.firstOrNull { it.id == themePreset }?.seed
+            }
+            QuickTuneTheme(
+                darkTheme = darkTheme,
+                dynamicColor = seedColor == null,
+                seedColor = seedColor
+            ) {
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
                     SettingsScreen(
                         showDisclaimerOnStart = showDisclaimer,
                         themeMode = themeMode,
-                        onThemeModeChange = { mode ->
+                        themePreset = themePreset,
+                        themeCustom = themeCustom,
+                        onApplyTheme = { mode, preset, custom ->
                             Prefs.setThemeMode(context, mode)
+                            Prefs.setThemePreset(context, preset)
+                            Prefs.setThemeCustomColor(context, custom)
                             themeMode = mode
+                            themePreset = preset
+                            themeCustom = custom
                         },
                         modifier = Modifier.padding(innerPadding)
                     )
@@ -195,6 +214,13 @@ private data class UiState(
     val trackHeightDp: Int = Prefs.DEFAULT_TRACK_HEIGHT_DP,
     val hapticTap: Boolean = true,
     val hapticDrag: Boolean = true,
+    /** v1.10 */
+    val highlightColor: Int = Prefs.HIGHLIGHT_AUTO,
+    val sliderMode: String = Prefs.SLIDER_DEFAULT,
+    val relativeScalePct: Int = Prefs.RELATIVE_SCALE_DEFAULT,
+    val tapThrough: Boolean = true,
+    val blurLevel: Int = 0,
+    val savedThemes: List<SavedTheme> = emptyList(),
     val themeMode: String = Prefs.THEME_DEFAULT,
 ) {
     val grantedCount: Int
@@ -248,6 +274,12 @@ private fun readState(context: Context): UiState {
         trackHeightDp = Prefs.trackHeightDp(context),
         hapticTap = Prefs.hapticTap(context),
         hapticDrag = Prefs.hapticDrag(context),
+        highlightColor = Prefs.highlightColor(context),
+        sliderMode = Prefs.sliderMode(context),
+        relativeScalePct = Prefs.relativeScalePct(context),
+        tapThrough = Prefs.tapThrough(context),
+        blurLevel = Prefs.blurLevel(context),
+        savedThemes = Prefs.savedThemes(context),
         themeMode = Prefs.themeMode(context),
     )
 }
@@ -291,7 +323,9 @@ private enum class SettingsPage(val title: String) {
 private fun SettingsScreen(
     showDisclaimerOnStart: Boolean,
     themeMode: String,
-    onThemeModeChange: (String) -> Unit,
+    themePreset: String,
+    themeCustom: Int,
+    onApplyTheme: (mode: String, preset: String, custom: Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -409,7 +443,15 @@ private fun SettingsScreen(
             SettingsPage.APPEARANCE -> AppearanceContent(context, state, refresh)
             SettingsPage.RANGE -> RangeContent(context, state, refresh)
             SettingsPage.BEHAVIOR -> BehaviorContent(context, state, refresh)
-            SettingsPage.THEME -> ThemeContent(themeMode, onThemeModeChange)
+            SettingsPage.THEME -> ThemeContent(
+                context = context,
+                state = state,
+                themeMode = themeMode,
+                themePreset = themePreset,
+                themeCustom = themeCustom,
+                onApplyTheme = onApplyTheme,
+                refresh = refresh,
+            )
             SettingsPage.BACKUP -> BackupContent(
                 onExport = { exportLauncher.launch(Backup.defaultFileName()) },
                 onImport = {
@@ -721,6 +763,28 @@ private fun AppearanceContent(context: Context, state: UiState, refresh: () -> U
                 }
             )
 
+            // v1.10：空白处背景模糊（Android 12+，部分 ROM 不支持会自动忽略）
+            NumberFieldSlider(
+                title = "背景模糊强度（0–100，0=关）",
+                value = state.blurLevel,
+                range = 0..100,
+                note = "给蒙层后面的内容加模糊（Android 12+；小米等 ROM 可能不支持，不支持时等同于纯蒙层）",
+                onChange = { v ->
+                    Prefs.setBlurLevel(context, v)
+                    refresh()
+                }
+            )
+
+            ToggleRow(
+                title = "点击穿透",
+                subtitle = if (state.dimAlpha != 0 || state.blurLevel != 0)
+                    "当前暂停：蒙层不透明度和背景模糊均为 0 时才生效。需 Shizuku 授权。"
+                else "轻点空白处会同时点击下方应用，需 Shizuku 授权。不影响下滑收起。",
+                checked = state.tapThrough
+            ) { enabled ->
+                Prefs.setTapThrough(context, enabled)
+                refresh()
+            }
             Text("面板颜色", fontSize = 15.sp)
             ColorPalette(
                 selected = state.cardColor,
@@ -769,6 +833,52 @@ private fun AppearanceContent(context: Context, state: UiState, refresh: () -> U
                 }
             )
 
+            // v1.10：滑块操作方式（绝对 / 相对）
+            Text("滑块操作方式", fontSize = 15.sp)
+            listOf(
+                Triple(Prefs.SLIDER_ABSOLUTE, "绝对（默认）", "按在哪就是哪：位置直接对应数值"),
+                Triple(Prefs.SLIDER_RELATIVE, "相对", "按下不改值：向左移减小、向右移增大，按位移累加")
+            ).forEach { (mode, label, desc) ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            Prefs.setSliderMode(context, mode)
+                            refresh()
+                        }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(
+                        selected = state.sliderMode == mode,
+                        onClick = {
+                            Prefs.setSliderMode(context, mode)
+                            refresh()
+                        }
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(label, fontSize = 15.sp)
+                        Text(
+                            text = desc,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            if (state.sliderMode == Prefs.SLIDER_RELATIVE) {
+                NumberFieldSlider(
+                    title = "相对模式灵敏度（50–200%）",
+                    value = state.relativeScalePct,
+                    range = 50..200,
+                    note = "100% = 划满整条宽度刚好走完整个量程；越大越灵敏",
+                    onChange = { v ->
+                        Prefs.setRelativeScalePct(context, v)
+                        refresh()
+                    }
+                )
+            }
+
             Text("滑块颜色", fontSize = 15.sp)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -800,7 +910,8 @@ private fun AppearanceContent(context: Context, state: UiState, refresh: () -> U
                     onPick = { color ->
                         Prefs.setSliderColor(context, color)
                         refresh()
-                    }
+                    },
+                    colors = Prefs.ICON_COLORS
                 )
                 HexColorField(
                     rgb = state.sliderColor and 0xFFFFFF,
@@ -897,12 +1008,56 @@ private fun AppearanceContent(context: Context, state: UiState, refresh: () -> U
                     onPick = { color ->
                         Prefs.setIconColor(context, color)
                         refresh()
-                    }
+                    },
+                    colors = Prefs.ICON_COLORS
                 )
                 HexColorField(
                     rgb = state.iconColor and 0xFFFFFF,
                     onApply = { rgb ->
                         Prefs.setIconColor(context, rgb)
+                        refresh()
+                    }
+                )
+            }
+            // v1.10：选中 / 开启时的高亮色
+            Text("选中 / 开启高亮色", fontSize = 15.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = if (state.highlightColor < 0) {
+                        "当前：自动（深色面板用亮蓝，浅色面板用深蓝）"
+                    } else {
+                        "当前：" + String.format("#%06X", state.highlightColor and 0xFFFFFF)
+                    },
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = {
+                        if (state.highlightColor < 0) {
+                            Prefs.setHighlightColor(context, 0xFF4FC3F7.toInt())
+                        } else {
+                            Prefs.setHighlightAuto(context)
+                        }
+                        refresh()
+                    }
+                ) {
+                    Text(if (state.highlightColor < 0) "改为自选" else "改回自动")
+                }
+            }
+            if (state.highlightColor >= 0) {
+                ColorPalette(
+                    selected = state.highlightColor and 0xFFFFFF,
+                    onPick = { color ->
+                        Prefs.setHighlightColor(context, color)
+                        refresh()
+                    },
+                    colors = Prefs.ICON_COLORS
+                )
+                HexColorField(
+                    rgb = state.highlightColor and 0xFFFFFF,
+                    onApply = { rgb ->
+                        Prefs.setHighlightColor(context, rgb)
                         refresh()
                     }
                 )
@@ -1181,14 +1336,32 @@ private fun BehaviorContent(context: Context, state: UiState, refresh: () -> Uni
 }
 
 @Composable
-private fun ThemeContent(themeMode: String, onThemeModeChange: (String) -> Unit) {
+private fun ThemeContent(
+    context: Context,
+    state: UiState,
+    themeMode: String,
+    themePreset: String,
+    themeCustom: Int,
+    onApplyTheme: (mode: String, preset: String, custom: Int) -> Unit,
+    refresh: () -> Unit,
+) {
+    val currentMode = state.themeMode
+    val currentPreset = Prefs.themePreset(context)
+    val currentCustom = Prefs.themeCustomColor(context)
+
+    fun apply(mode: String = currentMode, preset: String = currentPreset, custom: Int = currentCustom) {
+        onApplyTheme(mode, preset, custom)
+        refresh()
+    }
+
+    // ---- 深浅 ----
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
-                text = "只影响设置页的深浅色。悬浮面板的颜色在「外观」里单独设置，不受这里影响。",
+                text = "只影响设置页的深浅色 / 配色。悬浮面板的颜色在「外观」里单独设置，不受这里影响。",
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1196,13 +1369,13 @@ private fun ThemeContent(themeMode: String, onThemeModeChange: (String) -> Unit)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onThemeModeChange(mode) }
+                        .clickable { apply(mode = mode) }
                         .padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     RadioButton(
                         selected = themeMode == mode,
-                        onClick = { onThemeModeChange(mode) }
+                        onClick = { apply(mode = mode) }
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(label, fontSize = 15.sp)
@@ -1211,6 +1384,164 @@ private fun ThemeContent(themeMode: String, onThemeModeChange: (String) -> Unit)
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- 配色预设 ----
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text("主题配色", fontWeight = FontWeight.SemiBold)
+            Text(
+                text = "选中一套搭配好的配色，设置页整体会跟着换色（会关闭系统动态取色）",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            // 默认（跟随系统取色）
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { apply(preset = Prefs.THEME_PRESET_DEFAULT) }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                RadioButton(
+                    selected = themePreset == Prefs.THEME_PRESET_DEFAULT,
+                    onClick = { apply(preset = Prefs.THEME_PRESET_DEFAULT) }
+                )
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary)
+                )
+                Text("默认（跟随系统）", fontSize = 15.sp, modifier = Modifier.padding(start = 10.dp))
+            }
+
+            THEME_PRESETS.forEach { preset ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { apply(preset = preset.id) }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(
+                        selected = themePreset == preset.id,
+                        onClick = { apply(preset = preset.id) }
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF000000.toInt() or (preset.seed and 0xFFFFFF)))
+                    )
+                    Text(preset.name, fontSize = 15.sp, modifier = Modifier.padding(start = 10.dp))
+                }
+            }
+
+            // 自定义主色
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { apply(preset = Prefs.THEME_PRESET_CUSTOM) }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                RadioButton(
+                    selected = themePreset == Prefs.THEME_PRESET_CUSTOM,
+                    onClick = { apply(preset = Prefs.THEME_PRESET_CUSTOM) }
+                )
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF000000.toInt() or (themeCustom and 0xFFFFFF)))
+                )
+                Text("自定义主色", fontSize = 15.sp, modifier = Modifier.padding(start = 10.dp))
+            }
+            if (themePreset == Prefs.THEME_PRESET_CUSTOM) {
+                ColorPalette(
+                    selected = themeCustom and 0xFFFFFF,
+                    onPick = { color -> apply(preset = Prefs.THEME_PRESET_CUSTOM, custom = color) },
+                    colors = Prefs.ICON_COLORS
+                )
+                HexColorField(
+                    rgb = themeCustom and 0xFFFFFF,
+                    onApply = { rgb -> apply(preset = Prefs.THEME_PRESET_CUSTOM, custom = rgb) }
+                )
+            }
+        }
+    }
+
+    // ---- 保存当前配色 ----
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text("我的配色（最多 ${Prefs.MAX_SAVED_THEMES} 条）", fontWeight = FontWeight.SemiBold)
+            Text(
+                text = "把当前「深浅模式 + 主色」存成一条，以后点一下切回来",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            val currentSeed = when (themePreset) {
+                Prefs.THEME_PRESET_CUSTOM -> themeCustom and 0xFFFFFF
+                else -> THEME_PRESETS.firstOrNull { it.id == themePreset }?.seed ?: 0x6750A4
+            }
+            OutlinedButton(
+                onClick = {
+                    val ok = Prefs.addSavedTheme(
+                        context,
+                        SavedTheme(
+                            "我的配色${Prefs.savedThemes(context).size + 1}",
+                            currentSeed,
+                            currentMode
+                        )
+                    )
+                    if (!ok) {
+                        Toast.makeText(context, "最多存 ${Prefs.MAX_SAVED_THEMES} 条，先删一条", Toast.LENGTH_SHORT).show()
+                    }
+                    refresh()
+                }
+            ) { Text("保存当前配色") }
+
+            if (state.savedThemes.isEmpty()) {
+                Text(
+                    text = "还没有保存的配色",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                state.savedThemes.forEachIndexed { index, saved ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF000000.toInt() or (saved.color and 0xFFFFFF)))
+                        )
+                        Text(
+                            text = saved.name + " · " + themeModeLabel(saved.mode),
+                            fontSize = 14.sp,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(start = 10.dp)
+                        )
+                        TextButton(onClick = {
+                            apply(mode = saved.mode, preset = Prefs.THEME_PRESET_CUSTOM, custom = saved.color)
+                        }) { Text("使用") }
+                        TextButton(onClick = {
+                            Prefs.removeSavedTheme(context, index)
+                            refresh()
+                        }) { Text("删除") }
                     }
                 }
             }
@@ -1438,9 +1769,13 @@ private fun NumberFieldSlider(
 
 /** 8 色色板 */
 @Composable
-private fun ColorPalette(selected: Int, onPick: (Int) -> Unit) {
+private fun ColorPalette(
+    selected: Int,
+    onPick: (Int) -> Unit,
+    colors: List<Int> = Prefs.CARD_COLORS,
+) {
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Prefs.CARD_COLORS.forEach { color ->
+        colors.forEach { color ->
             val isSelected = (selected and 0xFFFFFF) == color
             Box(
                 modifier = Modifier

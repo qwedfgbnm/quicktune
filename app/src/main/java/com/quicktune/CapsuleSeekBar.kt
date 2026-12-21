@@ -72,6 +72,16 @@ class CapsuleSeekBar(context: Context) : View(context) {
     private var hapticRestAtEndpoint = false
     private var lastEdgeAt = 0L
 
+    /** v1.10：相对模式（按下不改值，横向移动按位移增减；整条宽度 ≈ 整个量程 × relativeScale） */
+    var relativeMode: Boolean = false
+    var relativeScale: Float = 1f
+    private var relStartValue = 0
+    private var relAnchorX = 0f
+    private var relStartVisual = 0f
+
+    /** v1.10.1：相对模式里让填充平滑跟到新档位（不再一格一格硬跳） */
+    private var relVisualAnimator: ValueAnimator? = null
+
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = 12 * density
@@ -350,23 +360,36 @@ class CapsuleSeekBar(context: Context) : View(context) {
                 // 手指按下立刻掐掉动画，避免和拖动打架
                 animator?.cancel()
                 animator = null
+                relVisualAnimator?.cancel()
+                relVisualAnimator = null
                 parent?.requestDisallowInterceptTouchEvent(true)
                 onStartTracking?.invoke()
                 lastTouchX = event.x
                 lastTouchTime = event.eventTime
                 lastHapticAt = 0L
                 hapticRestAtEndpoint = (progressValue == 0 || progressValue == maxValue)
-                updateFromTouch(event.x, event.eventTime)
+                if (relativeMode) {
+                    // 相对模式：按下不跳值，记住起点（数值 + 当前视觉位置）
+                    relStartValue = progressValue
+                    relAnchorX = event.x
+                    relStartVisual = visualFraction
+                } else {
+                    updateFromTouch(event.x, event.eventTime)
+                }
                 return true
             }
 
             MotionEvent.ACTION_MOVE -> {
-                updateFromTouch(event.x, event.eventTime)
+                if (relativeMode) updateFromRelativeTouch(event.x, event.eventTime)
+                else updateFromTouch(event.x, event.eventTime)
                 return true
             }
 
             MotionEvent.ACTION_UP -> {
-                updateFromTouch(event.x, event.eventTime)
+                if (relativeMode) {
+                    updateFromRelativeTouch(event.x, event.eventTime)
+                    settleRelativeVisual()
+                } else updateFromTouch(event.x, event.eventTime)
                 onStopTracking?.invoke()
                 performClick()
                 return true
@@ -432,6 +455,71 @@ class CapsuleSeekBar(context: Context) : View(context) {
             hapticRestAtEndpoint = true
         } else if (!atEdge) {
             hapticRestAtEndpoint = false
+        }
+    }
+
+    /**
+     * v1.10.2 相对模式：填充**连续跟手**（不再一格一格跳），数值按档位取整。
+     * 手指横向移动 dx：视觉位置按 dx / 宽度 × 灵敏度 连续变化（整条宽度 ≈ 整个量程 × relativeScale），
+     * 松手后再缓动吸附到最近的档位位置。
+     */
+    private fun updateFromRelativeTouch(x: Float, time: Long) {
+        if (width <= 0) return
+        val dx = x - relAnchorX
+        val contVisual = (relStartVisual + dx / width * relativeScale).coerceIn(0f, 1f)
+        visualFraction = contVisual
+        val fraction = fromVisual(contVisual)
+        // 和绝对模式同一套取值规则（避免"有一点填充却显示0""没到头就显示最大值"）
+        val rawValue = fraction * maxValue
+        var value = rawValue.roundToInt().coerceIn(0, maxValue)
+        if (value == 0 && contVisual > 0.0015f) value = 1
+        if (maxValue > 1 && value >= maxValue && contVisual < 0.995f) value = maxValue - 1
+        invalidate()
+        val valueChanged = value != progressValue
+        if (valueChanged) {
+            progressValue = value
+            onProgressChanged?.invoke(value)
+        }
+        val dt = time - lastTouchTime
+        if (dt > 0) {
+            val speed = kotlin.math.abs(x - lastTouchX) / dt
+            val strength = (speed / 2f).coerceIn(0f, 1f)
+            if (valueChanged) {
+                val interval = (110f - (110f - 22f) * strength).toLong()
+                if (lastHapticAt == 0L || time - lastHapticAt >= interval) {
+                    Haptics.dragTick(context, strength)
+                    lastHapticAt = time
+                }
+            }
+            lastTouchX = x
+            lastTouchTime = time
+        }
+        val atEdge = (value == 0 || value == maxValue)
+        if (atEdge && !hapticRestAtEndpoint) {
+            Haptics.edge(context)
+            hapticRestAtEndpoint = true
+        } else if (!atEdge) {
+            hapticRestAtEndpoint = false
+        }
+    }
+
+    /** v1.10.2：相对模式松手后，把连续填充缓动吸附到当前档位的位置 */
+    private fun settleRelativeVisual() {
+        val target = toVisual(progressValue.toFloat() / maxValue)
+        if (kotlin.math.abs(target - visualFraction) < 0.004f) {
+            visualFraction = target
+            invalidate()
+            return
+        }
+        relVisualAnimator?.cancel()
+        relVisualAnimator = ValueAnimator.ofFloat(visualFraction, target).apply {
+            duration = 150L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                visualFraction = anim.animatedValue as Float
+                invalidate()
+            }
+            start()
         }
     }
 }

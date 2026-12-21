@@ -1,0 +1,13 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12,2.5c-0.83,0 -1.5,0.67 -1.5,1.5v0.44C7.56,5.05 5.5,7.48 5.5,10.5V15l-1.7,1.7c-0.3,0.3 -0.35,0.78 -0.13,1.13c0.23,0.36 0.63,0.57 1.05,0.57h14.56c0.42,0 0.82,-0.21 1.05,-0.57c0.23,-0.36 0.18,-0.84 -0.13,-1.13L18.5,15V10.5c0,-3.02 -2.06,-5.45 -5,-6.06V4C13.5,3.17 12.83,2.5 12,2.5zM9.5,19.5c0,1.38 1.12,2.5 2.5,2.5s2.5,-1.12 2.5,-2.5H9.5z" />
+    <!-- 右下小圆点（通知未读点） -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M18.5,16.5a2,2 0,1 0,0 4a2,2 0,1 0,0 -4z" />
+</vector>

@@ -19,13 +19,18 @@ import kotlin.math.abs
 class PanelRootView(context: Context) : FrameLayout(context) {
 
     var panel: View? = null
-    var onOutsideTap: (() -> Unit)? = null
+
+    /** v1.10：点空白处回调会带上屏幕坐标（用于"顺便把这次点击透传给下层 App"） */
+    var onOutsideTap: ((Float, Float) -> Unit)? = null
     var onDismissByDrag: (() -> Unit)? = null
-    var dragEnabled: Boolean = true
+var dragEnabled: Boolean = true
+
 
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private var downY = 0f
     private var downX = 0f
+    private var downRawX = 0f
+    private var downRawY = 0f
     private var downOnPanel = false
     private var dragging = false
     private var tracker: VelocityTracker? = null
@@ -67,12 +72,21 @@ class PanelRootView(context: Context) : FrameLayout(context) {
         val p = panel ?: return true
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                // 面板外的空白：直接收起
-                if (!downOnPanel) onOutsideTap?.invoke()
+                // v1.10：空白处按下先不立刻收起 —— 等抬手时区分"点一下"还是"往下拖"（空白处也能跟手收起）
+                if (!downOnPanel) {
+                    downRawX = ev.rawX
+                    downRawY = ev.rawY
+                }
                 return true
             }
 
             MotionEvent.ACTION_MOVE -> {
+                // v1.10：空白处也可以开始"下滑跟手收起"
+                if (!dragging && dragEnabled) {
+                    val dy = ev.y - downY
+                    val dx = abs(ev.x - downX)
+                    if (dy > slop && dy > dx) dragging = true
+                }
                 if (dragging) {
                     tracker?.addMovement(ev)
                     val dy = (ev.y - downY).coerceAtLeast(0f)
@@ -104,6 +118,9 @@ class PanelRootView(context: Context) : FrameLayout(context) {
                         p.animate().translationY(0f).setDuration(150).start()
                         animate().alpha(1f).setDuration(150).start()
                     }
+                } else if (!downOnPanel && ev.actionMasked == MotionEvent.ACTION_UP) {
+                    // 空白处点一下：收起（并把坐标交给上层，看看能不能把这次点击透传给下面的 App）
+                    onOutsideTap?.invoke(downRawX, downRawY)
                 }
                 tracker?.recycle()
                 tracker = null

@@ -2,6 +2,11 @@ package com.quicktune
 
 import android.content.Context
 import android.content.SharedPreferences
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** v1.10：保存下来的"我的配色"（一组：名字 + 主色 + 深浅模式） */
+data class SavedTheme(val name: String, val color: Int, val mode: String)
 
 /**
  * 所有数据都只落在本机 SharedPreferences 里：不联网、不登录、不上传。
@@ -89,6 +94,18 @@ object Prefs {
     const val ICON_AUTO = -1
     const val DEFAULT_ICON_SIZE_DP = 20
     const val DEFAULT_TRACK_HEIGHT_DP = 32
+
+    /** v1.10.1：图标 / 高亮色用的明亮色板（原来的 CARD_COLORS 是面板底色用的深色系，当图标色会发暗） */
+    val ICON_COLORS = listOf(
+        0xFF4FC3F7.toInt() and 0xFFFFFF, // 亮蓝
+        0xFFFFD54F.toInt() and 0xFFFFFF, // 黄
+        0xFFFF8A65.toInt() and 0xFFFFFF, // 橙
+        0xFF81C784.toInt() and 0xFFFFFF, // 绿
+        0xFF4DD0E1.toInt() and 0xFFFFFF, // 青
+        0xFFBA68C8.toInt() and 0xFFFFFF, // 紫
+        0xFFF06292.toInt() and 0xFFFFFF, // 粉
+        0xFFF2F2F4.toInt() and 0xFFFFFF, // 白
+    )
 
     /** 面板可选底色（都是 RGB，透明度单独用滑块调） */
     val CARD_COLORS = listOf(
@@ -358,6 +375,127 @@ object Prefs {
 
     fun setIconAuto(context: Context) {
         sp(context).edit().putInt(KEY_ICON_COLOR, ICON_AUTO).apply()
+    }
+
+    // ---------- v1.10 ----------
+    private const val KEY_HIGHLIGHT_COLOR = "highlight_color"
+    private const val KEY_SLIDER_MODE = "slider_mode"
+    private const val KEY_RELATIVE_SCALE = "relative_scale_pct"
+    private const val KEY_THEME_PRESET = "theme_preset"
+    private const val KEY_THEME_CUSTOM = "theme_custom_color"
+    private const val KEY_SAVED_THEMES = "saved_themes"
+    private const val KEY_BLUR_LEVEL = "blur_level"
+
+    const val HIGHLIGHT_AUTO = -1
+    const val SLIDER_ABSOLUTE = "absolute"
+    const val SLIDER_RELATIVE = "relative"
+    const val SLIDER_DEFAULT = SLIDER_ABSOLUTE
+    const val RELATIVE_SCALE_DEFAULT = 100
+    const val THEME_PRESET_DEFAULT = "default"
+    const val THEME_PRESET_CUSTOM = "custom"
+    const val MAX_SAVED_THEMES = 3
+
+    /** 被选中 / 开启时的高亮色（RGB）；[HIGHLIGHT_AUTO] = 自动（按面板深浅） */
+    fun highlightColor(context: Context): Int = sp(context).getInt(KEY_HIGHLIGHT_COLOR, HIGHLIGHT_AUTO)
+
+    fun setHighlightColor(context: Context, rgb: Int) {
+        sp(context).edit().putInt(KEY_HIGHLIGHT_COLOR, rgb and 0xFFFFFF).apply()
+    }
+
+    fun setHighlightAuto(context: Context) {
+        sp(context).edit().putInt(KEY_HIGHLIGHT_COLOR, HIGHLIGHT_AUTO).apply()
+    }
+
+    /** 滑块操作方式：绝对 / 相对 */
+    fun sliderMode(context: Context): String {
+        val v = sp(context).getString(KEY_SLIDER_MODE, SLIDER_DEFAULT)
+        return if (v == SLIDER_RELATIVE) SLIDER_RELATIVE else SLIDER_ABSOLUTE
+    }
+
+    fun setSliderMode(context: Context, mode: String) {
+        sp(context).edit().putString(KEY_SLIDER_MODE, mode).apply()
+    }
+
+    /** 相对模式的灵敏度（50..200，单位 %，默认 100） */
+    fun relativeScalePct(context: Context): Int =
+        sp(context).getInt(KEY_RELATIVE_SCALE, RELATIVE_SCALE_DEFAULT).coerceIn(50, 200)
+
+    fun setRelativeScalePct(context: Context, value: Int) {
+        sp(context).edit().putInt(KEY_RELATIVE_SCALE, value.coerceIn(50, 200)).apply()
+    }
+
+    /** 设置页主题配色预设 id（default / blue / green / amber / pink / graphite / custom） */
+    fun themePreset(context: Context): String =
+        sp(context).getString(KEY_THEME_PRESET, THEME_PRESET_DEFAULT) ?: THEME_PRESET_DEFAULT
+
+    fun setThemePreset(context: Context, preset: String) {
+        sp(context).edit().putString(KEY_THEME_PRESET, preset).apply()
+    }
+
+    /** 自定义主色（用于 custom 预设 / 保存的配色） */
+    fun themeCustomColor(context: Context): Int =
+        sp(context).getInt(KEY_THEME_CUSTOM, 0xFF6750A4.toInt())
+
+    fun setThemeCustomColor(context: Context, rgb: Int) {
+        sp(context).edit().putInt(KEY_THEME_CUSTOM, rgb and 0xFFFFFF).apply()
+    }
+
+    /** 保存的配色（最多 3 条） */
+    fun savedThemes(context: Context): List<SavedTheme> {
+        val raw = sp(context).getString(KEY_SAVED_THEMES, "") ?: ""
+        if (raw.isEmpty()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                SavedTheme(
+                    o.optString("name", "我的配色"),
+                    o.optInt("color", 0x6750A4),
+                    o.optString("mode", THEME_SYSTEM)
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun addSavedTheme(context: Context, theme: SavedTheme): Boolean {
+        val list = savedThemes(context).toMutableList()
+        if (list.size >= MAX_SAVED_THEMES) return false
+        list.add(theme)
+        saveThemes(context, list)
+        return true
+    }
+
+    fun removeSavedTheme(context: Context, index: Int) {
+        val list = savedThemes(context).toMutableList()
+        if (index in list.indices) {
+            list.removeAt(index)
+            saveThemes(context, list)
+        }
+    }
+
+    fun setSavedThemes(context: Context, list: List<SavedTheme>) = saveThemes(context, list.take(MAX_SAVED_THEMES))
+
+    private fun saveThemes(context: Context, list: List<SavedTheme>) {
+        val arr = JSONArray()
+        list.forEach { t ->
+            arr.put(JSONObject().apply {
+                put("name", t.name)
+                put("color", t.color)
+                put("mode", t.mode)
+            })
+        }
+        sp(context).edit().putString(KEY_SAVED_THEMES, arr.toString()).apply()
+    }
+
+    /** 空白处背景模糊强度（0..100，0 = 关闭） */
+    fun tapThrough(context: Context) = sp(context).getBoolean("tap_through", true)
+    fun setTapThrough(context: Context, enabled: Boolean) {
+        sp(context).edit().putBoolean("tap_through", enabled).apply()
+    }
+    fun blurLevel(context: Context): Int = sp(context).getInt(KEY_BLUR_LEVEL, 0).coerceIn(0, 100)
+
+    fun setBlurLevel(context: Context, value: Int) {
+        sp(context).edit().putInt(KEY_BLUR_LEVEL, value.coerceIn(0, 100)).apply()
     }
 
     /** 图标大小 dp（14..28） */

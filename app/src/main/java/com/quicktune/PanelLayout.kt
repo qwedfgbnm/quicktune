@@ -7,8 +7,12 @@ import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.content.res.Configuration
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.compose.ui.graphics.toArgb
+import com.quicktune.ui.theme.THEME_PRESETS
+import com.quicktune.ui.theme.schemeFromSeed
 
 /**
  * 悬浮面板用纯代码搭界面（不依赖 XML，也不在悬浮窗里跑 Compose）。
@@ -62,40 +66,88 @@ object PanelLayout {
         fun dp(value: Int): Int = (value * density).toInt()
 
         // ---------- 外观参数 ----------
-        val cardRgb = Prefs.cardColor(context) and 0xFFFFFF
+        // v1.10.2：选了主题配色（预设 / 自定义主色）时，整个悬浮面板也换成同一套主题配色：
+        //          白/黑底色、胶囊填充、图标、高亮、轨道全部跟主题走（熊猫 = 白底黑胶黑白字）
+        val themeSeed: Int? = when (Prefs.themePreset(context)) {
+            Prefs.THEME_PRESET_DEFAULT -> null
+            Prefs.THEME_PRESET_CUSTOM -> Prefs.themeCustomColor(context)
+            else -> THEME_PRESETS.firstOrNull { it.id == Prefs.themePreset(context) }?.seed
+        }
+        val themeDark = when (Prefs.themeMode(context)) {
+            Prefs.THEME_LIGHT -> false
+            Prefs.THEME_DARK -> true
+            else -> (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+        }
+        val scheme = themeSeed?.let { schemeFromSeed(it, themeDark) }
+        fun rgb(c: androidx.compose.ui.graphics.Color): Int = c.toArgb() and 0xFFFFFF
+
+        val rawCardRgb = Prefs.cardColor(context) and 0xFFFFFF
+        val cardRgb = if (scheme != null) rgb(scheme.background) else rawCardRgb
         val cardAlpha = Prefs.cardAlpha(context).coerceIn(0, 255)
         val cardArgb = (cardAlpha shl 24) or cardRgb
         val lightBg = luminance(cardRgb) > 0.55f
 
-        val dimText = if (lightBg) 0xB314161C.toInt() else 0xB3FFFFFF.toInt()
-        val tipColor = if (lightBg) 0x9914161C.toInt() else 0x80FFFFFF.toInt()
-        val iconColor = if (lightBg) 0xE614161C.toInt() else 0xE6FFFFFF.toInt()
+        val dimText = when {
+            scheme != null -> (0xFF shl 24) or rgb(scheme.onSurfaceVariant)
+            lightBg -> 0xB314161C.toInt()
+            else -> 0xB3FFFFFF.toInt()
+        }
+        val tipColor = when {
+            scheme != null -> (0xB3 shl 24) or rgb(scheme.onSurfaceVariant)
+            lightBg -> 0x9914161C.toInt()
+            else -> 0x80FFFFFF.toInt()
+        }
+        val iconColor = when {
+            scheme != null -> (0xFF shl 24) or rgb(scheme.onSurfaceVariant)
+            lightBg -> 0xE614161C.toInt()
+            else -> 0xE6FFFFFF.toInt()
+        }
         val customSlider = Prefs.sliderColor(context)
         val fillColor = when {
+            scheme != null -> (0xFF shl 24) or rgb(scheme.primary)
             customSlider >= 0 -> 0xFF000000.toInt() or (customSlider and 0xFFFFFF)
             lightBg -> ACCENT_LIGHT
             else -> ACCENT_DARK
         }
-        val trackColor = (0x38 shl 24) or (fillColor and 0xFFFFFF)
-        val onFillColor = if (luminance(fillColor and 0xFFFFFF) > 0.6f) {
+        val trackColor = if (scheme != null) {
+            (0xFF shl 24) or rgb(scheme.surfaceVariant)
+        } else {
+            (0x38 shl 24) or (fillColor and 0xFFFFFF)
+        }
+        val onFillColor = if (scheme != null) {
+            (0xFF shl 24) or rgb(scheme.onPrimary)
+        } else if (luminance(fillColor and 0xFFFFFF) > 0.6f) {
             0xFF14161C.toInt()
         } else {
             0xFFFFFFFF.toInt()
         }
-        val accentText = if (lightBg) 0xFF1565C0.toInt() else ACCENT_DARK
+        // v1.10：选中/开启的高亮色可自定义（主题模式下主题为主）
+        val customHighlight = Prefs.highlightColor(context)
+        val accentText = when {
+            scheme != null -> (0xFF shl 24) or rgb(scheme.primary)
+            customHighlight >= 0 -> 0xFF000000.toInt() or (customHighlight and 0xFFFFFF)
+            lightBg -> 0xFF1565C0.toInt()
+            else -> ACCENT_DARK
+        }
         // v1.9：图标颜色可自定义（只改"未选中/未开启"的普通图标；选中高亮仍用 accentText）
         val customIcon = Prefs.iconColor(context)
-        val idleIconColor = if (customIcon >= 0) {
-            0xFF000000.toInt() or (customIcon and 0xFFFFFF)
-        } else if (lightBg) {
-            0x9914161C.toInt()
-        } else {
-            0x99FFFFFF.toInt()
+        val baseIdleRgb = if (lightBg) 0x14161C else 0xFFFFFF
+        val idleIconColor = when {
+            scheme != null -> {
+                // 主题模式：未激活图标 = onSurfaceVariant 往底色方向淡化一点，深色/浅色都柔和
+                val c = mixColor(rgb(scheme.onSurfaceVariant), rgb(scheme.background), 0.35f)
+                (0xFF shl 24) or c
+            }
+            customIcon >= 0 -> 0xFF000000.toInt() or (customIcon and 0xFFFFFF)
+            else -> (0x99 shl 24) or baseIdleRgb
         }
         val iconSizeDp = Prefs.iconSizeDp(context)
         val trackDp = Prefs.trackHeightDp(context)
         fun iconPad(touchSizeDp: Int): Int = ((touchSizeDp - iconSizeDp) / 2).coerceAtLeast(0)
-        val onAccent = if (luminance(accentText and 0xFFFFFF) > 0.65f) {
+        val onAccent = if (scheme != null) {
+            (0xFF shl 24) or rgb(scheme.onPrimary)
+        } else if (luminance(accentText and 0xFFFFFF) > 0.65f) {
             0xFF14161C.toInt()
         } else {
             0xFFFFFFFF.toInt()
@@ -156,7 +208,8 @@ object PanelLayout {
         val eyeCareButton = iconButton(R.drawable.ic_eye, R.string.panel_eye_care)
         val settingsButton = ImageView(context).apply {
             setImageResource(R.drawable.ic_settings)
-            imageTintList = ColorStateList.valueOf(accentText)
+            // v1.10.1：齿轮用普通图标色（之前用高亮色，看起来像"被选中"）
+            imageTintList = ColorStateList.valueOf(idleIconColor)
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             contentDescription = context.getString(R.string.action_settings)
             isClickable = true
@@ -259,6 +312,13 @@ object PanelLayout {
         brightnessBar.iconSizeDp = barIconDp
         volumeBar.trackHeightDp = trackDp
         volumeBar.iconSizeDp = barIconDp
+        // v1.10：滑块操作方式（绝对 / 相对）
+        val relative = Prefs.sliderMode(context) == Prefs.SLIDER_RELATIVE
+        val relScale = Prefs.relativeScalePct(context) / 100f
+        brightnessBar.relativeMode = relative
+        brightnessBar.relativeScale = relScale
+        volumeBar.relativeMode = relative
+        volumeBar.relativeScale = relScale
 
         // ---------- 底部：提示（齿轮已挪到右上角） ----------
         val tip = TextView(context).apply {
@@ -379,6 +439,15 @@ object PanelLayout {
             params.bottomMargin = desired
             views.panel.layoutParams = params
         }
+    }
+
+    /** v1.10.1：两个颜色按比例混合（t=0 取 a，t=1 取 b） */
+    private fun mixColor(a: Int, b: Int, t: Float): Int {
+        fun ch(v: Int, s: Int) = (v shr s) and 0xFF
+        val r = (ch(a, 16) + (ch(b, 16) - ch(a, 16)) * t).toInt().coerceIn(0, 255)
+        val g = (ch(a, 8) + (ch(b, 8) - ch(a, 8)) * t).toInt().coerceIn(0, 255)
+        val bl = (ch(a, 0) + (ch(b, 0) - ch(a, 0)) * t).toInt().coerceIn(0, 255)
+        return 0xFF000000.toInt() or (r shl 16) or (g shl 8) or bl
     }
 
     /** RGB 相对亮度（0..1），用来决定文字用深色还是浅色 */

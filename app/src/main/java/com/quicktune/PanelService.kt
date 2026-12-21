@@ -84,7 +84,16 @@ class PanelService : Service() {
 
     private lateinit var windowManager: WindowManager
     private val handler = Handler(Looper.getMainLooper())
-    private val autoHideRunnable = Runnable { hidePanel() }
+
+    private var autoHideRunnable = Runnable { hidePanel() }
+
+    /** v1.10.1：开勿扰前是不是静音（用于关勿扰后正确恢复） */
+    private var silentBeforeDnd: Boolean? = null
+
+    /** v1.10.1：背景模糊动画 / 当前参数对象 */
+    private var blurAnimator: android.animation.ValueAnimator? = null
+    private var currentParams: WindowManager.LayoutParams? = null
+    private var currentBlurPx = 0
     private var panelViews: PanelViews? = null
     private var hiding = false
 
@@ -194,6 +203,19 @@ class PanelService : Service() {
             }
         }
 
+        // v1.10：空白处背景模糊（Android 12+；部分 ROM/省电模式下系统会忽略，忽略也不会出问题）
+        // v1.10.1：先以 0 半径加进去，显示后再把半径动画带到目标值，避免"一弹出来就啪地糊掉"
+        val blurLevel = Prefs.blurLevel(this)
+        val targetBlurPx = ((blurLevel / 100f * 30f * resources.displayMetrics.density).toInt())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && targetBlurPx > 0) {
+            runCatching {
+                params.setBlurBehindRadius(0)
+                @Suppress("DEPRECATION")
+                params.flags = params.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+            }.onFailure { Log.w(TAG, "blur behind failed", it) }
+        }
+        currentParams = params
+
         views.root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) = Unit
             override fun onViewDetachedFromWindow(v: View) {
@@ -230,6 +252,10 @@ class PanelService : Service() {
             }
             Log.i(TAG, "overlay added")
             animateIn(views)
+            // v1.10.1：模糊半径从 0 过渡到目标值（和淡入同步，不会突然一糊）
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && targetBlurPx > 0) {
+                animateBlurTo(targetBlurPx, 240L)
+            }
             // 排查机型差异用：面板底边离屏幕底边还有多少
             views.root.postDelayed({
                 val rootLoc = IntArray(2)
@@ -447,11 +473,17 @@ class PanelService : Service() {
         }
 
         fun renderStreamTints() {
+            // v1.10.1：用户自定义了图标颜色时，选中的流图标也用他的颜色（之前被强制成反色白/黑）
+            val hasCustomIconColor = Prefs.iconColor(this) >= 0
             views.streamButtons.forEachIndexed { index, icon ->
                 val selected = index == streamIndex
                 // v1.8：选中的流 = 实底高亮块 + 反色图标；其它 = 透明 + 灰图标（分段胶囊底）
                 icon.imageTintList = ColorStateList.valueOf(
-                    if (selected) views.onAccentColor else views.idleColor
+                    if (selected) {
+                        if (hasCustomIconColor) views.idleColor else views.onAccentColor
+                    } else {
+                        views.idleColor
+                    }
                 )
                 icon.background = if (selected) {
                     GradientDrawable().apply {
@@ -589,9 +621,20 @@ class PanelService : Service() {
                 val wantOn = !DeviceControls.isDndOn(this)
                 val wasSilent = DeviceControls.isSilent(this)
                 if (DeviceControls.setDnd(this, wantOn)) {
-                    // v1.7.2：小米在开勿扰时会顺手把铃声模式置成静音。
-                    // 如果开勿扰前不是静音，这里把它恢复成响铃，让"静音"和"勿扰"两个开关互不干扰。
-                    if (wantOn && !wasSilent) DeviceControls.setSilent(this, false)
+                    // v1.10.1：系统置静音是异步的（开勿扰后过一会儿才变静音），
+                    // 所以不能用"关勿扰那一刻的 isSilent"来判断，改成记住开勿扰之前的状态。
+                    if (wantOn) {
+                        silentBeforeDnd = wasSilent
+                        // 开勿扰时系统会顺手把铃声置静音；如果之前不是静音，恢复成响铃
+                        if (!wasSilent) DeviceControls.setSilent(this, false)
+                    } else {
+                        val ringBefore = silentBeforeDnd
+                        silentBeforeDnd = null
+                        // 关勿扰后：如果开勿扰前不是静音，现在却被系统置成静音了 → 恢复响铃
+                        if (ringBefore != true && DeviceControls.isSilent(this)) {
+                            DeviceControls.setSilent(this, false)
+                        }
+                    }
                     renderModeButtons()
                 } else {
                     showTipTemp("切换勿扰模式失败")
@@ -640,8 +683,42 @@ class PanelService : Service() {
         }
 
         // v1.8：点面板外空白 → 收起；在面板上向下拖（跟手、可反悔）松手后收起（托盘起来）
-        views.root.onOutsideTap = { hidePanel() }
+        // v1.10：点空白收起时，把这一下点击"透传"给下层 App（有 Shizuku 授权时用 input tap 补一下）
+        views.root.onOutsideTap = { x, y ->
+            val params = currentParams
+            if (!hiding && params != null && Prefs.tapThrough(this) &&
+                Prefs.blurLevel(this) == 0 && Prefs.dimAlpha(this) == 0 && ShizukuBridge.isGranted()) {
+                // 保留窗口播放退场动画，同时释放触摸。
+                runCatching {
+                    params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                    windowManager.updateViewLayout(views.root, params)
+                    kotlin.concurrent.thread(name = "QuickTuneTap") {
+                        runCatching { ShizukuBridge.tap(x.toInt(), y.toInt()) }
+                    }
+                }.onFailure { Log.w(TAG, "Cannot release overlay input", it) }
+            }
+            hidePanel()
+        }
         views.root.onDismissByDrag = { hidePanel() }
+
+        // v1.10：长按图标 → 左下角显示功能说明（尽量一行，2.6 秒后恢复）
+        fun bindLongPressHint(icon: View, hint: String) {
+            icon.setOnLongClickListener {
+                Haptics.tap(this)
+                showTipTemp(hint, 2600L)
+                true
+            }
+        }
+        bindLongPressHint(views.autoBrightnessButton, "自动亮度：开 / 关自动调亮")
+        bindLongPressHint(views.darkModeButton, "深色模式：切系统深 / 浅色")
+        bindLongPressHint(views.eyeCareButton, "护眼模式：开 / 关护眼")
+        bindLongPressHint(views.silentButton, "静音：响铃 / 静音切换")
+        bindLongPressHint(views.dndButton, "勿扰模式：开 / 关勿扰")
+        bindLongPressHint(views.settingsButton, "设置")
+        views.streamButtons.forEachIndexed { index, icon ->
+            val item = DeviceControls.VOLUME_STREAMS.getOrNull(index) ?: return@forEachIndexed
+            bindLongPressHint(icon, getString(item.nameResId))
+        }
 
         views.settingsButton.setOnClickListener {
             Haptics.tap(this)
@@ -678,6 +755,8 @@ class PanelService : Service() {
         }
         if (hiding) return
         hiding = true
+        // v1.10.1：收起时把模糊也一起收掉
+        if (currentBlurPx > 0) animateBlurTo(0, 140L)
 
         when (effectiveAnimMode()) {
             Prefs.ANIM_SLIDE -> {
@@ -787,8 +866,32 @@ class PanelService : Service() {
         }
     }
 
+    /** v1.10.1：动画改变背景模糊半径（避免弹出/收起时"啪"地突兀） */
+    private fun animateBlurTo(target: Int, duration: Long) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val params = currentParams ?: return
+        val root = panelViews?.root ?: return
+        blurAnimator?.cancel()
+        val animator = android.animation.ValueAnimator.ofInt(currentBlurPx, target).apply {
+            this.duration = duration
+            addUpdateListener { anim ->
+                currentBlurPx = anim.animatedValue as Int
+                runCatching {
+                    params.setBlurBehindRadius(currentBlurPx)
+                    windowManager.updateViewLayout(root, params)
+                }
+            }
+        }
+        blurAnimator = animator
+        animator.start()
+    }
+
     private fun removeOverlay() {
         val views = panelViews ?: return
+        blurAnimator?.cancel()
+        blurAnimator = null
+        currentBlurPx = 0
+        currentParams = null
         panelViews = null
         isPanelVisible = false
         hiding = false

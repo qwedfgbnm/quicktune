@@ -93,6 +93,7 @@ class SchemeActivity : Activity() {
             s == "media" || s == "music" -> "media"
             s == "ring" || s == "ringer" || s == "ringtone" -> "ring"
             s == "alarm" -> "alarm"
+            s == "notification" || s == "notify" -> "notification"
             s == "call" || s == "voice" || s == "voicecall" -> "call"
             else -> "media"
         }

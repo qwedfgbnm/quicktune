@@ -82,4 +82,10 @@ fun runShell(command: String): Boolean {
         val key = DeviceControls.eyeCareKeyName(context) ?: return false
         return runShell("settings put system $key " + if (on) 1 else 0)
     }
+
+    /**
+     * v1.10：把"收起面板那一下点击"透传给下面的 App（用 shell 的 input tap）。
+     * 坐标是整数屏幕坐标，只会拼进这条写死的命令里。
+     */
+    fun tap(x: Int, y: Int): Boolean = runShell("input tap $x $y")
 }

@@ -30,8 +30,15 @@ object DeviceControls {
     /** 面板支持切换的 4 条音量流（顺序就是面板图标从左到右的顺序） */
     val VOLUME_STREAMS = listOf(
         VolumeStreamItem("media", AudioManager.STREAM_MUSIC, R.drawable.ic_speaker, R.string.panel_volume),
-        VolumeStreamItem("ring", AudioManager.STREAM_RING, R.drawable.ic_bell, R.string.panel_ring),
+        // v1.10：铃声=铃铛+震动弧线；通知=铃铛+小圆点
+        VolumeStreamItem("ring", AudioManager.STREAM_RING, R.drawable.ic_ring, R.string.panel_ring),
         VolumeStreamItem("alarm", AudioManager.STREAM_ALARM, R.drawable.ic_alarm, R.string.panel_alarm),
+        VolumeStreamItem(
+            "notification",
+            AudioManager.STREAM_NOTIFICATION,
+            R.drawable.ic_notify,
+            R.string.panel_notification
+        ),
         VolumeStreamItem("call", AudioManager.STREAM_VOICE_CALL, R.drawable.ic_phone, R.string.panel_call),
     )
 
