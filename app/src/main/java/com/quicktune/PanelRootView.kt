@@ -23,7 +23,8 @@ class PanelRootView(context: Context) : FrameLayout(context) {
     /** v1.10：点空白处回调会带上屏幕坐标（用于"顺便把这次点击透传给下层 App"） */
     var onOutsideTap: ((Float, Float) -> Unit)? = null
     var onDismissByDrag: (() -> Unit)? = null
-var dragEnabled: Boolean = true
+    var backdropOnly = false
+    var dragEnabled: Boolean = true
 
 
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
@@ -44,7 +45,7 @@ var dragEnabled: Boolean = true
                 tracker?.recycle()
                 tracker = VelocityTracker.obtain().also { it.addMovement(ev) }
                 val p = panel
-                downOnPanel = p != null && runCatching {
+                downOnPanel = !backdropOnly && p != null && runCatching {
                     val r = Rect()
                     p.getHitRect(r)
                     r.contains(ev.x.toInt(), ev.y.toInt())

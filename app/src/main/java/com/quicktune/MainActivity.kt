@@ -218,7 +218,8 @@ private data class UiState(
     val highlightColor: Int = Prefs.HIGHLIGHT_AUTO,
     val sliderMode: String = Prefs.SLIDER_DEFAULT,
     val relativeScalePct: Int = Prefs.RELATIVE_SCALE_DEFAULT,
-    val tapThrough: Boolean = true,
+    val radius: Int=24, val inset: Int=16, val drag: Boolean=true,
+    val openMode: Int=0, val showPin: Boolean=true, val delayMs: Int=280,
     val blurLevel: Int = 0,
     val savedThemes: List<SavedTheme> = emptyList(),
     val themeMode: String = Prefs.THEME_DEFAULT,
@@ -277,7 +278,8 @@ private fun readState(context: Context): UiState {
         highlightColor = Prefs.highlightColor(context),
         sliderMode = Prefs.sliderMode(context),
         relativeScalePct = Prefs.relativeScalePct(context),
-        tapThrough = Prefs.tapThrough(context),
+        radius=Prefs.radius(context), inset=Prefs.inset(context), drag=Prefs.drag(context),
+        openMode=Prefs.launchMode(context), showPin=Prefs.showPin(context), delayMs=Prefs.delayMs(context),
         blurLevel = Prefs.blurLevel(context),
         savedThemes = Prefs.savedThemes(context),
         themeMode = Prefs.themeMode(context),
@@ -309,14 +311,9 @@ private val THEME_OPTIONS = listOf(
 /** 设置页的二级页面（v1.5 起：一级是目录，点进去才展开细节） */
 private enum class SettingsPage(val title: String) {
     MAIN(""),
-    PERMISSIONS("需要的权限"),
-    VOLUME("音量"),
-    APPEARANCE("外观"),
-    RANGE("调节范围"),
-    BEHAVIOR("行为与动画"),
-    THEME("深色模式"),
-    BACKUP("备份与恢复"),
-    ABOUT("关于"),
+    PERMISSIONS("权限与后台"), ANIMATION("动画与反馈"), APPEARANCE("面板外观"),
+    RANGE("调节与控制"), BEHAVIOR("操作与交互"), THEME("主题与配色"),
+    BACKUP("数据与备份"), ABOUT("关于 QuickTune"),
 }
 
 @Composable
@@ -336,15 +333,20 @@ private fun SettingsScreen(
     val mainScroll = rememberScrollState()
 
     // 权限页会跳到系统设置，回来时状态可能变了，所以在页面存活期间轮询刷新
-    LaunchedEffect(Unit) {
-        while (true) {
+    LaunchedEffect(page) {
+        while (page == SettingsPage.PERMISSIONS || page == SettingsPage.MAIN) {
             delay(1200)
             state = readState(context)
         }
     }
 
     // 系统返回键：在二级页时回到目录
-    BackHandler(enabled = page != SettingsPage.MAIN) { page = SettingsPage.MAIN }
+    BackHandler(enabled = !showDisclaimer) {
+        if (page != SettingsPage.MAIN) page = SettingsPage.MAIN else {
+            if (state.overlay) PanelService.show(context)
+            (context as? android.app.Activity)?.finish()
+        }
+    }
 
     val notificationPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -381,7 +383,8 @@ private fun SettingsScreen(
                 context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
             }.getOrDefault("")
             val ok = Backup.applyJson(context, text)
-            if (ok) state = readState(context)
+
+            if (ok) { onApplyTheme(Prefs.themeMode(context),Prefs.themePreset(context),Prefs.themeCustomColor(context)); state = readState(context) }
             Toast.makeText(
                 context,
                 if (ok) "已恢复设置" else "这个文件读不出来，可能不是本软件的备份",
@@ -437,11 +440,106 @@ private fun SettingsScreen(
                 modifier = Modifier.padding(start = 4.dp)
             )
         }
+        var resetting by remember(page) { mutableStateOf(false) }
+        if (page != SettingsPage.ABOUT) TextButton({resetting=true}) { Text(if(page==SettingsPage.BACKUP) "重置所有偏好" else "恢复本页默认值") }
+        if (resetting) androidx.compose.material3.AlertDialog(onDismissRequest={resetting=false},title={Text("确认重置？")},text={Text("不会删除我的配色，也不会修改系统权限。")},confirmButton={TextButton({
+            val all = page==SettingsPage.BACKUP
+            if(all) SettingsPage.values().forEach { Prefs.reset(context,it.name) } else Prefs.reset(context,page.name)
+            if(all || page==SettingsPage.PERMISSIONS) PanelService.startResident(context)
+            onApplyTheme(Prefs.themeMode(context),Prefs.themePreset(context),Prefs.themeCustomColor(context)); refresh(); resetting=false
+        }) { Text("重置") }}, dismissButton={ TextButton({resetting=false}) { Text("取消") } })
+        if (page==SettingsPage.APPEARANCE || page==SettingsPage.THEME) {
+            Text("面板预览 · 示例数值")
+            androidx.compose.runtime.key(state,themePreset,themeCustom,themeMode) {
+                androidx.compose.ui.viewinterop.AndroidView(factory={ c ->
+                    val v = PanelLayout.create(c)
+                    v.root.removeView(v.panel)
+                    v.panel.layoutParams=android.view.ViewGroup.LayoutParams(-1,-2)
+                    v.pin.setColorFilter(v.idleColor)
+                    v.tip.text = "仅预览 · 不改变系统数值"
+                    listOf(v.brightnessBar,v.volumeBar).forEachIndexed { i,b ->
+                        b.maxProgress=100; b.progress=if(i==0) 65 else 35; b.valueText=if(state.valueMode=="none") "" else "${b.progress}%"
+                        b.isEnabled=false
+                    }
+                    v.panel
+                },modifier=Modifier.fillMaxWidth().padding(horizontal=state.inset.dp))
+            }
+        }
         when (page) {
-            SettingsPage.PERMISSIONS -> PermissionsContent(context, state, notificationPermission)
-            SettingsPage.VOLUME -> VolumeContent(context, state, refresh)
-            SettingsPage.APPEARANCE -> AppearanceContent(context, state, refresh)
-            SettingsPage.RANGE -> RangeContent(context, state, refresh)
+            SettingsPage.PERMISSIONS -> {
+            ToggleRow(
+                title = "开机自启动 / 后台常驻",
+                subtitle = "关掉后：重启手机不再自动恢复，面板收起后服务也不再驻留",
+                checked = state.autoStart,
+                onCheckedChange = { checked ->
+                    Prefs.setAutoStart(context, checked)
+                    if (checked) {
+                        PanelService.startResident(context)
+                    } else {
+                        PanelService.stop(context)
+                    }
+                    refresh()
+                }
+            )
+                PermissionsContent(context,state,notificationPermission)
+            }
+            SettingsPage.ANIMATION -> AnimationContent(context,state,refresh)
+            SettingsPage.APPEARANCE -> {
+                NumberFieldSlider("面板圆角（dp）",state.radius,0..48,{Prefs.layout(context,radius=it); refresh()})
+                NumberFieldSlider("两侧留白（dp）",state.inset,0..32,{Prefs.layout(context,inset=it); refresh()})
+                AppearanceContent(context,state,refresh)
+            }
+            SettingsPage.RANGE -> {
+            // v1.7：亮度滑块的非线性曲线
+            NumberFieldSlider(
+                title = "亮度滑块曲线 γ×100（15–100）",
+                value = state.brightnessGammaPct,
+                range = 15..100,
+                note = "100 = 线性；越小越接近系统亮度条。默认 34：滑块中点在亮度 35 左右（和你系统的亮度条一致）。音量滑块始终线性。",
+                onChange = { v ->
+                    Prefs.setBrightnessGammaPct(context, v)
+                    refresh()
+                }
+            )
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text("数值显示", fontWeight = FontWeight.SemiBold)
+            VALUE_OPTIONS.forEach { (mode, label, desc) ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            Prefs.setValueMode(context, mode)
+                            refresh()
+                        }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(
+                        selected = state.valueMode == mode,
+                        onClick = {
+                            Prefs.setValueMode(context, mode)
+                            refresh()
+                        }
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(label, fontSize = 15.sp)
+                        Text(
+                            text = desc,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+                VolumeContent(context,state,refresh)
+                RangeContent(context,state,refresh)
+            }
             SettingsPage.BEHAVIOR -> BehaviorContent(context, state, refresh)
             SettingsPage.THEME -> ThemeContent(
                 context = context,
@@ -488,7 +586,7 @@ private fun MainPage(
             fontWeight = FontWeight.Bold
         )
         Text(
-            text = context.getString(R.string.settings_intro),
+            text = "v1.11.0",
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -526,52 +624,17 @@ private fun MainPage(
             }
         }
 
-        NavRow(
-            title = "需要的权限",
-            subtitle = "${state.grantedCount}/5 已授权（悬浮窗 · 修改系统设置 · 写入安全设置 · 通知 · 电池优化）",
-            onClick = { onOpen(SettingsPage.PERMISSIONS) }
-        )
-        NavRow(
-            title = "音量",
-            subtitle = "媒体 / 铃声 / 闹钟 / 通话 —— 面板上点图标切换；系统音量条开关",
-            onClick = { onOpen(SettingsPage.VOLUME) }
-        )
-        NavRow(
-            title = "外观",
-            subtitle = "蒙层 ${state.dimAlpha} · 面板 $panelColorHex · 滑块 / 图标 / 数值显示 / 底部留白",
-            onClick = { onOpen(SettingsPage.APPEARANCE) }
-        )
-        NavRow(
-            title = "调节范围",
-            subtitle = "亮度 ${state.brightnessMin}–${state.brightnessMax} · 媒体音量 ${state.volumeMin}–${state.volumeMax}",
-            onClick = { onOpen(SettingsPage.RANGE) }
-        )
-        NavRow(
-            title = "行为与动画",
-            subtitle = "开机自启动 / 松手收起 / 弹出动画（${animModeLabel(state.animMode)}）",
-            onClick = { onOpen(SettingsPage.BEHAVIOR) }
-        )
-        NavRow(
-            title = "深色模式",
-            subtitle = themeModeLabel(state.themeMode) + "（只影响设置页）",
-            onClick = { onOpen(SettingsPage.THEME) }
-        )
-        NavRow(
-            title = "备份与恢复",
-            subtitle = "导出 / 导入 JSON，只恢复设置项",
-            onClick = { onOpen(SettingsPage.BACKUP) }
-        )
-        NavRow(
-            title = "关于",
-            subtitle = "免责声明 · 版本 v${Disclaimer.VERSION} · GitHub 项目主页",
-            onClick = { onOpen(SettingsPage.ABOUT) }
-        )
-        Text(
-            text = context.getString(R.string.settings_footer),
-            fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 4.dp)
-        )
+        Text("个性化",color=MaterialTheme.colorScheme.primary)
+        NavRow("主题与配色","深浅模式 · 我的配色 ${state.savedThemes.size} · 导入导出") { onOpen(SettingsPage.THEME) }
+        NavRow("面板外观","背景 · 图标 · 滑块 · 位置") { onOpen(SettingsPage.APPEARANCE) }
+        NavRow("动画与反馈","过渡效果 · 振动") { onOpen(SettingsPage.ANIMATION) }
+        Text("功能",color=MaterialTheme.colorScheme.primary)
+        NavRow("操作与交互","悬浮模式 · 自动收起 · 滑动方式") { onOpen(SettingsPage.BEHAVIOR) }
+        NavRow("调节与控制","亮度曲线 · 音量 · 范围 · 数值") { onOpen(SettingsPage.RANGE) }
+        NavRow("权限与后台","${state.grantedCount}/5 已授权 · 常驻服务") { onOpen(SettingsPage.PERMISSIONS) }
+        Text("其他",color=MaterialTheme.colorScheme.primary)
+        NavRow("数据与备份","完整导出 · 恢复 · 重置偏好") { onOpen(SettingsPage.BACKUP) }
+        NavRow("关于 QuickTune","版本 · 项目主页 · 免责声明") { onOpen(SettingsPage.ABOUT) }
     }
 }
 
@@ -706,8 +769,8 @@ private fun VolumeContent(context: Context, state: UiState, refresh: () -> Unit)
         ) {
             Text("面板里的音量图标", fontWeight = FontWeight.SemiBold)
             Text(
-                text = "面板上那条音量滑块上方有 4 个图标：媒体（喇叭）/ 铃声（铃铛）/ " +
-                    "闹钟 / 通话。点哪个图标就切到哪条流，滑块与数值都跟着换。",
+                text = "面板上那条音量滑块上方有 5 个图标：媒体（喇叭）/ 铃声（铃铛）/ " +
+                    "闹钟 / 通知 / 通话。点哪个图标就切到哪条流，滑块与数值都跟着换。",
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -775,16 +838,7 @@ private fun AppearanceContent(context: Context, state: UiState, refresh: () -> U
                 }
             )
 
-            ToggleRow(
-                title = "点击穿透",
-                subtitle = if (state.dimAlpha != 0 || state.blurLevel != 0)
-                    "当前暂停：蒙层不透明度和背景模糊均为 0 时才生效。需 Shizuku 授权。"
-                else "轻点空白处会同时点击下方应用，需 Shizuku 授权。不影响下滑收起。",
-                checked = state.tapThrough
-            ) { enabled ->
-                Prefs.setTapThrough(context, enabled)
-                refresh()
-            }
+
             Text("面板颜色", fontSize = 15.sp)
             ColorPalette(
                 selected = state.cardColor,
@@ -833,51 +887,6 @@ private fun AppearanceContent(context: Context, state: UiState, refresh: () -> U
                 }
             )
 
-            // v1.10：滑块操作方式（绝对 / 相对）
-            Text("滑块操作方式", fontSize = 15.sp)
-            listOf(
-                Triple(Prefs.SLIDER_ABSOLUTE, "绝对（默认）", "按在哪就是哪：位置直接对应数值"),
-                Triple(Prefs.SLIDER_RELATIVE, "相对", "按下不改值：向左移减小、向右移增大，按位移累加")
-            ).forEach { (mode, label, desc) ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            Prefs.setSliderMode(context, mode)
-                            refresh()
-                        }
-                        .padding(vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    RadioButton(
-                        selected = state.sliderMode == mode,
-                        onClick = {
-                            Prefs.setSliderMode(context, mode)
-                            refresh()
-                        }
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(label, fontSize = 15.sp)
-                        Text(
-                            text = desc,
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-            if (state.sliderMode == Prefs.SLIDER_RELATIVE) {
-                NumberFieldSlider(
-                    title = "相对模式灵敏度（50–200%）",
-                    value = state.relativeScalePct,
-                    range = 50..200,
-                    note = "100% = 划满整条宽度刚好走完整个量程；越大越灵敏",
-                    onChange = { v ->
-                        Prefs.setRelativeScalePct(context, v)
-                        refresh()
-                    }
-                )
-            }
 
             Text("滑块颜色", fontSize = 15.sp)
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -954,18 +963,7 @@ private fun AppearanceContent(context: Context, state: UiState, refresh: () -> U
                     refresh()
                 }
             )
-            HorizontalDivider()
-            // v1.7：亮度滑块的非线性曲线
-            NumberFieldSlider(
-                title = "亮度滑块曲线 γ×100（15–100）",
-                value = state.brightnessGammaPct,
-                range = 15..100,
-                note = "100 = 线性；越小越接近系统亮度条。默认 34：滑块中点在亮度 35 左右（和你系统的亮度条一致）。音量滑块始终线性。",
-                onChange = { v ->
-                    Prefs.setBrightnessGammaPct(context, v)
-                    refresh()
-                }
-            )
+
         }
     }
 
@@ -1075,71 +1073,7 @@ private fun AppearanceContent(context: Context, state: UiState, refresh: () -> U
         }
     }
 
-    // ---- v1.9：触感 ----
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Text("触感", fontWeight = FontWeight.SemiBold)
-            ToggleRow(
-                title = "点击图标振动",
-                subtitle = "点功能图标 / 音量流图标 / 齿轮时轻震一下",
-                checked = state.hapticTap,
-                onCheckedChange = { checked ->
-                    Prefs.setHapticTap(context, checked)
-                    refresh()
-                }
-            )
-            HorizontalDivider()
-            ToggleRow(
-                title = "拖动滑块振动",
-                subtitle = "拖动时持续轻震，划得越快越密（约 110ms → 22ms 一次）；拖到 0 / 100% 端点还会咔哒一下",
-                checked = state.hapticDrag,
-                onCheckedChange = { checked ->
-                    Prefs.setHapticDrag(context, checked)
-                    refresh()
-                }
-            )
-        }
-    }
 
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Text("数值显示", fontWeight = FontWeight.SemiBold)
-            VALUE_OPTIONS.forEach { (mode, label, desc) ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            Prefs.setValueMode(context, mode)
-                            refresh()
-                        }
-                        .padding(vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    RadioButton(
-                        selected = state.valueMode == mode,
-                        onClick = {
-                            Prefs.setValueMode(context, mode)
-                            refresh()
-                        }
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(label, fontSize = 15.sp)
-                        Text(
-                            text = desc,
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        }
-    }
 
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -1209,7 +1143,7 @@ private fun RangeContent(context: Context, state: UiState, refresh: () -> Unit) 
         }
     }
 
-    // v1.6：四条音量流各自一组范围（媒体 / 铃声 / 闹钟 / 通话）
+    // v1.6：四条音量流各自一组范围（媒体 / 铃声 / 闹钟 / 通知 / 通话）
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -1264,28 +1198,105 @@ private fun BehaviorContent(context: Context, state: UiState, refresh: () -> Uni
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text("行为", fontWeight = FontWeight.SemiBold)
+            Text("打开面板时",fontWeight = FontWeight.SemiBold)
+            listOf("普通模式","悬浮模式","记住上次状态").forEachIndexed { i,label ->
+                Row(Modifier.fillMaxWidth().clickable { Prefs.interaction(context,mode=i); refresh() },verticalAlignment=Alignment.CenterVertically) {
+                    RadioButton(state.openMode == i,{ Prefs.interaction(context,mode=i); refresh() }); Text(label)
+                }
+            }
+            ToggleRow("下滑收起","悬浮模式始终允许下滑收起",state.drag) {
+                Prefs.layout(context,drag=it); refresh()
+            }
+            ToggleRow("显示图钉","悬浮时可操作其他应用，暂停模糊和蒙层。长按图钉左侧空白拖动面板。",state.showPin) {
+                Prefs.interaction(context,pin=it); refresh()
+            }
             ToggleRow(
-                title = "开机自启动 / 后台常驻",
-                subtitle = "关掉后：重启手机不再自动恢复，面板收起后服务也不再驻留",
-                checked = state.autoStart,
+                title = "松手后自动收起",
+                subtitle = "仅普通模式；悬浮时请下滑面板收起",
+                checked = state.autoHide,
                 onCheckedChange = { checked ->
-                    Prefs.setAutoStart(context, checked)
-                    if (checked) {
-                        PanelService.startResident(context)
-                    } else {
-                        PanelService.stop(context)
+                    Prefs.setAutoHideOnRelease(context, checked)
+                    refresh()
+                }
+            )
+            if (state.autoHide) NumberFieldSlider("普通模式收起延时（毫秒）",state.delayMs,0..3000,{
+                Prefs.interaction(context,delay=it); refresh()
+            })
+            HorizontalDivider()
+            // v1.10：滑块操作方式（绝对 / 相对）
+            Text("滑块操作方式", fontSize = 15.sp)
+            listOf(
+                Triple(Prefs.SLIDER_ABSOLUTE, "绝对（默认）", "按在哪就是哪：位置直接对应数值"),
+                Triple(Prefs.SLIDER_RELATIVE, "相对", "按下不改值：向左移减小、向右移增大，按位移累加")
+            ).forEach { (mode, label, desc) ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            Prefs.setSliderMode(context, mode)
+                            refresh()
+                        }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(
+                        selected = state.sliderMode == mode,
+                        onClick = {
+                            Prefs.setSliderMode(context, mode)
+                            refresh()
+                        }
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(label, fontSize = 15.sp)
+                        Text(
+                            text = desc,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
+                }
+            }
+            if (state.sliderMode == Prefs.SLIDER_RELATIVE) {
+                NumberFieldSlider(
+                    title = "相对模式灵敏度（50–200%）",
+                    value = state.relativeScalePct,
+                    range = 50..200,
+                    note = "100% = 划满整条宽度刚好走完整个量程；越大越灵敏",
+                    onChange = { v ->
+                        Prefs.setRelativeScalePct(context, v)
+                        refresh()
+                    }
+                )
+            }
+
+        }
+    }
+}
+@Composable
+private fun AnimationContent(context: Context,state: UiState, refresh: () -> Unit) {
+    // ---- v1.9：触感 ----
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text("触感", fontWeight = FontWeight.SemiBold)
+            ToggleRow(
+                title = "点击图标振动",
+                subtitle = "点功能图标 / 音量流图标 / 齿轮时轻震一下",
+                checked = state.hapticTap,
+                onCheckedChange = { checked ->
+                    Prefs.setHapticTap(context, checked)
                     refresh()
                 }
             )
             HorizontalDivider()
             ToggleRow(
-                title = "松手后自动收起",
-                subtitle = "开着：滑块松手就消失；关掉：需要点一下滑块外的空白处才消失",
-                checked = state.autoHide,
+                title = "拖动滑块振动",
+                subtitle = "拖动时持续轻震，划得越快越密（约 110ms → 22ms 一次）；拖到 0 / 100% 端点还会咔哒一下",
+                checked = state.hapticDrag,
                 onCheckedChange = { checked ->
-                    Prefs.setAutoHideOnRelease(context, checked)
+                    Prefs.setHapticDrag(context, checked)
                     refresh()
                 }
             )
@@ -1361,7 +1372,7 @@ private fun ThemeContent(
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
-                text = "只影响设置页的深浅色 / 配色。悬浮面板的颜色在「外观」里单独设置，不受这里影响。",
+                text = "预设和自定义主题会覆盖面板配色。选择默认主题可使用面板单独设置的颜色。",
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1480,72 +1491,11 @@ private fun ThemeContent(
         }
     }
 
-    // ---- 保存当前配色 ----
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Text("我的配色（最多 ${Prefs.MAX_SAVED_THEMES} 条）", fontWeight = FontWeight.SemiBold)
-            Text(
-                text = "把当前「深浅模式 + 主色」存成一条，以后点一下切回来",
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            val currentSeed = when (themePreset) {
-                Prefs.THEME_PRESET_CUSTOM -> themeCustom and 0xFFFFFF
-                else -> THEME_PRESETS.firstOrNull { it.id == themePreset }?.seed ?: 0x6750A4
-            }
-            OutlinedButton(
-                onClick = {
-                    val ok = Prefs.addSavedTheme(
-                        context,
-                        SavedTheme(
-                            "我的配色${Prefs.savedThemes(context).size + 1}",
-                            currentSeed,
-                            currentMode
-                        )
-                    )
-                    if (!ok) {
-                        Toast.makeText(context, "最多存 ${Prefs.MAX_SAVED_THEMES} 条，先删一条", Toast.LENGTH_SHORT).show()
-                    }
-                    refresh()
-                }
-            ) { Text("保存当前配色") }
-
-            if (state.savedThemes.isEmpty()) {
-                Text(
-                    text = "还没有保存的配色",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else {
-                state.savedThemes.forEachIndexed { index, saved ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF000000.toInt() or (saved.color and 0xFFFFFF)))
-                        )
-                        Text(
-                            text = saved.name + " · " + themeModeLabel(saved.mode),
-                            fontSize = 14.sp,
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(start = 10.dp)
-                        )
-                        TextButton(onClick = {
-                            apply(mode = saved.mode, preset = Prefs.THEME_PRESET_CUSTOM, custom = saved.color)
-                        }) { Text("使用") }
-                        TextButton(onClick = {
-                            Prefs.removeSavedTheme(context, index)
-                            refresh()
-                        }) { Text("删除") }
-                    }
-                }
-            }
-        }
+    val seed = THEME_PRESETS.firstOrNull { it.id == currentPreset }?.seed ?: currentCustom
+    PaletteLibrary(state.savedThemes, SavedTheme("",seed and 0xFFFFFF,currentMode,currentPreset,
+        listOf(state.cardColor,state.cardAlpha,state.sliderColor,state.iconColor,state.highlightColor)),refresh) {
+        it.restore(context)
+        apply(it.mode,it.preset,it.color)
     }
 }
 
@@ -1577,6 +1527,7 @@ private fun BackupContent(onExport: () -> Unit, onImport: () -> Unit) {
 @Composable
 private fun AboutContent(onShowDisclaimer: () -> Unit) {
     val context = LocalContext.current
+    Text("QuickTune 1.11 · Operit / OpenAI ChatGPT（AI 生成）")
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),

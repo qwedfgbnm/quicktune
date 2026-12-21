@@ -44,6 +44,7 @@ class PanelViews(
     /** 底部提示文字（平时是"点空白处收起"，有临时提示时会被替换） */
     val tip: TextView,
     val settingsButton: ImageView,
+    val pin: ImageView, val handle: View,
     internal val bottomGapPx: Int,
     /** 面板底边离屏幕底边要保持的距离（像素），用来避让手势导航条 */
     val bottomGuardPx: Int,
@@ -174,7 +175,7 @@ object PanelLayout {
             setPadding(dp(14), dp(10), dp(14), dp(8))
             background = GradientDrawable().apply {
                 setColor(cardArgb)
-                cornerRadius = dp(24).toFloat()
+                cornerRadius = dp(Prefs.radius(context)).toFloat()
             }
         }
 
@@ -218,13 +219,20 @@ object PanelLayout {
             setPadding(pad, pad, pad, pad)
         }
 
+        val pin = ImageView(context).apply {
+            setImageResource(R.drawable.ic_pin)
+            setPadding(dp(10),dp(10),dp(10),dp(10))
+            visibility = if (Prefs.showPin(context)) View.VISIBLE else View.GONE
+        }
+        val handle = View(context)
         val displayRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(autoBrightnessButton, LinearLayout.LayoutParams(dp(42), dp(42)))
             addView(darkModeButton, LinearLayout.LayoutParams(dp(42), dp(42)))
             addView(eyeCareButton, LinearLayout.LayoutParams(dp(42), dp(42)))
-            addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+            addView(handle, LinearLayout.LayoutParams(0, dp(44), 1f))
+            addView(pin, LinearLayout.LayoutParams(dp(42), dp(42)))
             addView(settingsButton, LinearLayout.LayoutParams(dp(44), dp(44)))
         }
 
@@ -377,7 +385,7 @@ object PanelLayout {
             silentButton = silentButton,
             dndButton = dndButton,
             tip = tip,
-            settingsButton = settingsButton,
+            settingsButton = settingsButton, pin = pin, handle = handle,
             bottomGapPx = bottomGap,
             bottomGuardPx = guard,
             accentColor = accentText,

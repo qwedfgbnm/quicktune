@@ -43,7 +43,7 @@
 
         <!-- 入口 A：桌面图标。透明无界面，点一下直接弹滑块 -->
         <activity
-            android:name=".PanelLauncherActivity"
+            android:name=".PanelLauncherActivity" android:launchMode="singleTop"
             android:excludeFromRecents="true"
             android:exported="true"
             android:label="@string/app_name"
@@ -77,7 +77,7 @@
              否则最近任务里那张卡片对应的是"点一下立刻自我结束"的透明入口，
              点它会让任务变空、系统直接退回桌面（v1.1 修复此问题）。 -->
         <activity
-            android:name=".MainActivity"
+            android:name=".MainActivity" android:taskAffinity="com.quicktune.settings" android:launchMode="singleTask"
             android:excludeFromRecents="true"
             android:exported="false"
             android:label="@string/settings_label"

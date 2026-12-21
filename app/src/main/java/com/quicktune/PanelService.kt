@@ -63,7 +63,15 @@ class PanelService : Service() {
         var isPanelVisible: Boolean = false
             private set
 
-        fun show(context: Context) = send(context, ACTION_SHOW)
+        private var live: java.lang.ref.WeakReference<PanelService>? = null
+        fun show(context: Context) {
+            val active = live?.get()
+            if (Looper.myLooper() == Looper.getMainLooper() && active?.panelViews != null) {
+                if (active.hiding) active.showPanel() else if (active.autoPending) active.scheduleAutoHide()
+                return
+            }
+            send(context, ACTION_SHOW)
+        }
 
         fun hide(context: Context) {
             if (isRunning) send(context, ACTION_HIDE)
@@ -85,7 +93,8 @@ class PanelService : Service() {
     private lateinit var windowManager: WindowManager
     private val handler = Handler(Looper.getMainLooper())
 
-    private var autoHideRunnable = Runnable { hidePanel() }
+    private var autoPending = false
+    private val autoHideRunnable = Runnable { autoPending = false; hidePanel() }
 
     /** v1.10.1：开勿扰前是不是静音（用于关勿扰后正确恢复） */
     private var silentBeforeDnd: Boolean? = null
@@ -110,6 +119,7 @@ class PanelService : Service() {
     override fun onCreate() {
         super.onCreate()
         isRunning = true
+        live = java.lang.ref.WeakReference(this)
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         createChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
@@ -146,14 +156,73 @@ class PanelService : Service() {
 
     override fun onDestroy() {
         Log.i(TAG, "onDestroy")
+        autoPending = false
         handler.removeCallbacks(autoHideRunnable)
         removeOverlay()
         isRunning = false
+        live = null
         super.onDestroy()
     }
 
     // ---------------- 面板 ----------------
 
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val v = panelViews ?: return
+        val lp = currentParams ?: return
+        if (!hiding) {
+            configureWindow(v,lp)
+            windowManager.updateViewLayout(v.root,lp)
+        }
+    }
+    private var floating = false
+    private var backdrop: PanelRootView? = null
+    private var backdropParams: WindowManager.LayoutParams? = null
+
+    private fun releaseBackdrop() {
+        val bg = backdrop ?: return
+        backdrop = null
+        backdropParams = null
+        bg.animate().cancel()
+        bg.panel = null
+        runCatching { windowManager.removeViewImmediate(bg) }
+    }
+
+    private fun renderPin(v: PanelViews) {
+        v.pin.setColorFilter(if (floating) v.accentColor else v.idleColor)
+        v.root.dragEnabled = floating || Prefs.drag(this)
+        v.pin.rotation = if (floating) 0f else 35f
+        v.pin.contentDescription = if (floating) "取消悬浮" else "固定悬浮"
+    }
+
+    private fun revealBackdrop(show: Boolean) {
+        val bg = backdrop ?: return
+        bg.animate().cancel()
+        if (show) bg.visibility = View.VISIBLE
+        bg.animate().alpha(if (show) 1f else 0f).setDuration(140L).withEndAction {
+            if (!show && floating && backdrop === bg) bg.visibility = View.GONE
+        }.start()
+        if (blurTarget > 0) animateBlurTo(if (show) blurTarget else 0, 140L)
+    }
+
+    private val blurTarget get() = (Prefs.blurLevel(this) * 0.3f * resources.displayMetrics.density).toInt()
+
+    private fun configureWindow(v: PanelViews, lp: WindowManager.LayoutParams) {
+        val dm = resources.displayMetrics
+        val inset = (Prefs.inset(this) * dm.density).toInt()
+        val child = v.panel.layoutParams as android.widget.FrameLayout.LayoutParams
+        val gap = v.bottomGuardPx + v.bottomGapPx
+        child.setMargins(0,0,0,0)
+        v.panel.layoutParams = child
+        v.root.setBackgroundColor(0)
+        renderPin(v)
+        lp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        lp.width = (dm.widthPixels - 2 * inset).coerceAtLeast(1)
+        lp.height = WindowManager.LayoutParams.WRAP_CONTENT
+        lp.x = 0
+        lp.y = gap
+        lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+    }
     private fun showPanel() {
         if (!Settings.canDrawOverlays(this)) {
             notifyMissingOverlayPermission()
@@ -161,19 +230,18 @@ class PanelService : Service() {
             return
         }
         panelViews?.let { existing ->
-            // 正在播放收起动画时又点了入口：把动画掐掉、直接恢复显示
+            if (autoPending) scheduleAutoHide()
             if (hiding) {
+                hiding = false
                 existing.root.animate().cancel()
                 existing.panel.animate().cancel()
-                existing.root.alpha = 1f
-                existing.panel.translationY = 0f
-                existing.panel.scaleX = 1f
-                existing.panel.scaleY = 1f
-                hiding = false
+                existing.root.animate().alpha(1f).setDuration(140).start()
+                existing.panel.animate().translationY(0f).scaleX(1f).scaleY(1f).setDuration(160).start()
+                if (!floating) revealBackdrop(true)
             }
             return
         }
-
+        floating = Prefs.startsFloating(this)
         val views = PanelLayout.create(this)
         wirePanel(views)
 
@@ -203,18 +271,30 @@ class PanelService : Service() {
             }
         }
 
-        // v1.10：空白处背景模糊（Android 12+；部分 ROM/省电模式下系统会忽略，忽略也不会出问题）
-        // v1.10.1：先以 0 半径加进去，显示后再把半径动画带到目标值，避免"一弹出来就啪地糊掉"
-        val blurLevel = Prefs.blurLevel(this)
-        val targetBlurPx = ((blurLevel / 100f * 30f * resources.displayMetrics.density).toInt())
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && targetBlurPx > 0) {
-            runCatching {
-                params.setBlurBehindRadius(0)
-                @Suppress("DEPRECATION")
-                params.flags = params.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-            }.onFailure { Log.w(TAG, "blur behind failed", it) }
+        // Keep the panel surface unchanged when the backdrop is toggled.
+        val bgParams = WindowManager.LayoutParams().apply {
+            copyFrom(params)
+            windowAnimations = 0
+            if (Build.VERSION.SDK_INT >= 31 && blurTarget > 0) {
+                flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                setBlurBehindRadius(0)
+            }
         }
+        val bg = PanelRootView(this).apply {
+            backdropOnly = true
+setOnTouchListener { _, _ -> floating || hiding }
+            panel = views.panel
+            dragEnabled = Prefs.drag(this@PanelService)
+            onOutsideTap = views.root.onOutsideTap
+            onDismissByDrag = views.root.onDismissByDrag
+            setBackgroundColor(Prefs.dimAlpha(this@PanelService) shl 24)
+            alpha = 0f
+            visibility = if (floating) View.GONE else View.VISIBLE
+        }
+        backdrop = bg
+        backdropParams = bgParams
         currentParams = params
+        configureWindow(views, params)
 
         views.root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) = Unit
@@ -224,6 +304,7 @@ class PanelService : Service() {
         })
 
         try {
+            windowManager.addView(bg, bgParams)
             windowManager.addView(views.root, params)
             panelViews = views
             isPanelVisible = true
@@ -242,20 +323,8 @@ class PanelService : Service() {
             }
             // 弹面板时顺手把常驻通知刷一遍（之前被划掉的话就回来了）
             restoreNotification()
-            // 按"面板底边到屏幕底边的真实距离"来定位，避免系统让过一次、我们又加一次导致留白过大
-            views.root.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-                val loc = IntArray(2)
-                v.getLocationOnScreen(loc)
-                val screenHeight = resources.displayMetrics.heightPixels
-                val bottomOffset = screenHeight - (loc[1] + v.height)
-                PanelLayout.applyBottomMargin(views, (views.bottomGuardPx - bottomOffset).coerceAtLeast(0))
-            }
-            Log.i(TAG, "overlay added")
             animateIn(views)
-            // v1.10.1：模糊半径从 0 过渡到目标值（和淡入同步，不会突然一糊）
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && targetBlurPx > 0) {
-                animateBlurTo(targetBlurPx, 240L)
-            }
+            if (!floating) revealBackdrop(true)
             // 排查机型差异用：面板底边离屏幕底边还有多少
             views.root.postDelayed({
                 val rootLoc = IntArray(2)
@@ -271,7 +340,8 @@ class PanelService : Service() {
                 )
             }, 500)
         } catch (e: Exception) {
-            panelViews = null
+            releaseBackdrop()
+            if (panelViews != null) removeOverlay()
             Log.e(TAG, "addView failed", e)
         }
     }
@@ -290,7 +360,7 @@ class PanelService : Service() {
         val showLabels = Prefs.showLabels(this)
 
         // ---------- 底部提示文字（平时"点空白处收起"，可被临时提示 / 超范围提示替换） ----------
-        var baseTip: CharSequence = getString(R.string.panel_tip)
+        var baseTip: CharSequence = if (floating) "已悬浮 · 下滑面板收起" else getString(R.string.panel_tip)
         if (!writable) baseTip = getString(R.string.hint_need_write_settings)
         views.tip.text = baseTip
         // 0 = 正常底色文字；1 = 临时提示（会自动恢复）；2 = 超范围提示（恢复前一直显示）
@@ -405,6 +475,7 @@ class PanelService : Service() {
             writeBrightnessThrottled(value)
         }
         views.brightnessBar.onStartTracking = {
+            cancelAutoHide()
             draggingBrightness = true
             if (writable && DeviceControls.isAutoBrightness(this)) {
                 // 系统正开着"自动亮度"：一拖动就切手动，并给一次提示
@@ -526,7 +597,7 @@ class PanelService : Service() {
             views.volumeBar.valueText = formatValue(valueMode, value, vMin, vMax)
             writeVolumeThrottled(item.stream, value)
         }
-        views.volumeBar.onStartTracking = { }
+        views.volumeBar.onStartTracking = { cancelAutoHide() }
         views.volumeBar.onStopTracking = {
             flushVolumeNow()
             scheduleAutoHide()
@@ -683,22 +754,7 @@ class PanelService : Service() {
         }
 
         // v1.8：点面板外空白 → 收起；在面板上向下拖（跟手、可反悔）松手后收起（托盘起来）
-        // v1.10：点空白收起时，把这一下点击"透传"给下层 App（有 Shizuku 授权时用 input tap 补一下）
-        views.root.onOutsideTap = { x, y ->
-            val params = currentParams
-            if (!hiding && params != null && Prefs.tapThrough(this) &&
-                Prefs.blurLevel(this) == 0 && Prefs.dimAlpha(this) == 0 && ShizukuBridge.isGranted()) {
-                // 保留窗口播放退场动画，同时释放触摸。
-                runCatching {
-                    params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                    windowManager.updateViewLayout(views.root, params)
-                    kotlin.concurrent.thread(name = "QuickTuneTap") {
-                        runCatching { ShizukuBridge.tap(x.toInt(), y.toInt()) }
-                    }
-                }.onFailure { Log.w(TAG, "Cannot release overlay input", it) }
-            }
-            hidePanel()
-        }
+        views.root.onOutsideTap = { _, _ -> if (!floating) hidePanel() }
         views.root.onDismissByDrag = { hidePanel() }
 
         // v1.10：长按图标 → 左下角显示功能说明（尽量一行，2.6 秒后恢复）
@@ -720,7 +776,49 @@ class PanelService : Service() {
             bindLongPressHint(icon, getString(item.nameResId))
         }
 
+        views.pin.setOnClickListener {
+            if (currentParams == null) return@setOnClickListener
+            if (hiding || panelViews !== views) return@setOnClickListener
+            handler.removeCallbacks(autoHideRunnable)
+            autoPending = false
+            floating = !floating
+            Prefs.rememberFloat(this, floating)
+            if (writable) {
+                baseTip = if (floating) "已悬浮 · 下滑面板收起" else getString(R.string.panel_tip)
+                if (tipMode == 0) views.tip.text = baseTip
+            }
+            renderPin(views)
+            revealBackdrop(!floating)
+        }
+        var moving = false
+        var startX = 0f
+        var startY = 0f
+        views.handle.setOnLongClickListener {
+            moving = floating && !hiding
+            if (moving) it.parent.requestDisallowInterceptTouchEvent(true)
+            moving
+        }
+        views.handle.setOnTouchListener { _, event ->
+            val lp = currentParams ?: return@setOnTouchListener false
+            when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    moving = false
+                    startX = event.rawX - lp.x
+                    startY = event.rawY + lp.y
+                }
+                android.view.MotionEvent.ACTION_MOVE -> if (moving && floating) {
+                    val screen = resources.displayMetrics
+                    val dx = ((screen.widthPixels - views.root.width) / 2).coerceAtLeast(0)
+                    lp.x = (event.rawX - startX).toInt().coerceIn(-dx, dx)
+                    lp.y = (startY - event.rawY).toInt().coerceIn(0,(screen.heightPixels - views.root.height).coerceAtLeast(0))
+                    windowManager.updateViewLayout(views.root, lp)
+                }
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> moving = false
+            }
+            false
+        }
         views.settingsButton.setOnClickListener {
+            if (hiding) return@setOnClickListener
             Haptics.tap(this)
             hidePanel()
             // 正常打开设置页：清掉"入口时间戳"，别让 onResume 的兜底逻辑把它关掉
@@ -738,15 +836,22 @@ class PanelService : Service() {
         sendBroadcast(Intent(MainActivity.ACTION_CLOSE_SETTINGS).setPackage(packageName))
     }
 
+    private fun cancelAutoHide() {
+        autoPending = false
+        handler.removeCallbacks(autoHideRunnable)
+    }
     private fun scheduleAutoHide() {
         Log.i(TAG, "scheduleAutoHide")
-        if (!Prefs.autoHideOnRelease(this)) return
+        if (floating || !Prefs.autoHideOnRelease(this)) return
+        autoPending = false
         handler.removeCallbacks(autoHideRunnable)
-        handler.postDelayed(autoHideRunnable, 280)
+        autoPending = true
+        handler.postDelayed(autoHideRunnable, Prefs.delayMs(this).toLong())
     }
 
     private fun hidePanel() {
         Log.i(TAG, "hidePanel called")
+        autoPending = false
         handler.removeCallbacks(autoHideRunnable)
         val views = panelViews
         if (views == null) {
@@ -754,9 +859,11 @@ class PanelService : Service() {
             return
         }
         if (hiding) return
+        views.root.animate().cancel()
+        views.panel.animate().cancel()
         hiding = true
         // v1.10.1：收起时把模糊也一起收掉
-        if (currentBlurPx > 0) animateBlurTo(0, 140L)
+        if (!floating) revealBackdrop(false)
 
         when (effectiveAnimMode()) {
             Prefs.ANIM_SLIDE -> {
@@ -768,7 +875,7 @@ class PanelService : Service() {
                 views.root.animate()
                     .alpha(0f)
                     .setDuration(180)
-                    .withEndAction { finishHide() }
+                    .withEndAction { if (hiding && views === panelViews) finishHide() }
                     .start()
             }
 
@@ -782,7 +889,7 @@ class PanelService : Service() {
                 views.root.animate()
                     .alpha(0f)
                     .setDuration(150)
-                    .withEndAction { finishHide() }
+                    .withEndAction { if (hiding && views === panelViews) finishHide() }
                     .start()
             }
 
@@ -790,7 +897,7 @@ class PanelService : Service() {
                 views.root.animate()
                     .alpha(0f)
                     .setDuration(140)
-                    .withEndAction { finishHide() }
+                    .withEndAction { if (hiding && views === panelViews) finishHide() }
                     .start()
             }
 
@@ -837,6 +944,7 @@ class PanelService : Service() {
             Prefs.ANIM_SLIDE -> {
                 views.root.alpha = 0f
                 views.root.post {
+                    if (hiding || panelViews !== views) return@post
                     views.panel.translationY = (views.panel.height + 90).toFloat()
                     views.panel.animate()
                         .translationY(0f)
@@ -850,6 +958,7 @@ class PanelService : Service() {
             Prefs.ANIM_SCALE -> {
                 views.root.alpha = 0f
                 views.root.post {
+                    if (hiding || panelViews !== views) return@post
                     views.panel.scaleX = 0.92f
                     views.panel.scaleY = 0.92f
                     views.panel.animate()
@@ -869,8 +978,8 @@ class PanelService : Service() {
     /** v1.10.1：动画改变背景模糊半径（避免弹出/收起时"啪"地突兀） */
     private fun animateBlurTo(target: Int, duration: Long) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        val params = currentParams ?: return
-        val root = panelViews?.root ?: return
+        val params = backdropParams ?: return
+        val root = backdrop ?: return
         blurAnimator?.cancel()
         val animator = android.animation.ValueAnimator.ofInt(currentBlurPx, target).apply {
             this.duration = duration
@@ -890,6 +999,7 @@ class PanelService : Service() {
         val views = panelViews ?: return
         blurAnimator?.cancel()
         blurAnimator = null
+        releaseBackdrop()
         currentBlurPx = 0
         currentParams = null
         panelViews = null

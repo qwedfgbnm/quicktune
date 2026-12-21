@@ -5,8 +5,30 @@ import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** v1.10：保存下来的"我的配色"（一组：名字 + 主色 + 深浅模式） */
-data class SavedTheme(val name: String, val color: Int, val mode: String)
+data class SavedTheme(val name: String, val color: Int, val mode: String,
+    val preset: String = Prefs.THEME_PRESET_CUSTOM, val colors: List<Int> = emptyList()) {
+    fun restore(c: Context) {
+        if (colors.size != 5) return
+        Prefs.setCardColor(c,colors[0]); Prefs.setCardAlpha(c,colors[1]); if (colors[2] < 0) Prefs.setSliderAuto(c) else Prefs.setSliderColor(c,colors[2])
+        if (colors[3] < 0) Prefs.setIconAuto(c) else Prefs.setIconColor(c,colors[3]); if (colors[4] < 0) Prefs.setHighlightAuto(c) else Prefs.setHighlightColor(c,colors[4])
+    }
+}
+fun encodeThemes(list: List<SavedTheme>) = JSONArray().apply {
+    list.forEach { t -> put(JSONObject().put("name",t.name).put("mode",t.mode).put("preset",t.preset)
+        .put("color",t.color).put("colors",JSONArray(t.colors))) }
+}.toString()
+fun decodeThemes(text: String): List<SavedTheme> {
+    val a = JSONArray(text)
+    return List(a.length()) { i ->
+        val o = a.getJSONObject(i)
+        val colors = o.optJSONArray("colors")?.let { v -> List(v.length()) { v.getInt(it) } }.orEmpty()
+        require(colors.isEmpty() || (colors.size == 5 && colors[1] in 0..255 && colors.all { it in -1..0xFFFFFF }))
+        val color = if (o.get("color") is String) android.graphics.Color.parseColor(o.getString("color")) else o.getInt("color")
+        SavedTheme(o.getString("name").also { require(it.isNotBlank()) }, color and 0xFFFFFF,
+            o.optString("mode",Prefs.THEME_SYSTEM).also { require(it in listOf("system","light","dark")) },
+            o.optString("preset",Prefs.THEME_PRESET_CUSTOM),colors)
+    }
+}
 
 /**
  * 所有数据都只落在本机 SharedPreferences 里：不联网、不登录、不上传。
@@ -393,7 +415,7 @@ object Prefs {
     const val RELATIVE_SCALE_DEFAULT = 100
     const val THEME_PRESET_DEFAULT = "default"
     const val THEME_PRESET_CUSTOM = "custom"
-    const val MAX_SAVED_THEMES = 3
+
 
     /** 被选中 / 开启时的高亮色（RGB）；[HIGHLIGHT_AUTO] = 自动（按面板深浅） */
     fun highlightColor(context: Context): Int = sp(context).getInt(KEY_HIGHLIGHT_COLOR, HIGHLIGHT_AUTO)
@@ -440,26 +462,16 @@ object Prefs {
         sp(context).edit().putInt(KEY_THEME_CUSTOM, rgb and 0xFFFFFF).apply()
     }
 
-    /** 保存的配色（最多 3 条） */
+    /** 本地配色库，兼容旧版主色记录 */
     fun savedThemes(context: Context): List<SavedTheme> {
         val raw = sp(context).getString(KEY_SAVED_THEMES, "") ?: ""
         if (raw.isEmpty()) return emptyList()
-        return runCatching {
-            val arr = JSONArray(raw)
-            (0 until arr.length()).map { i ->
-                val o = arr.getJSONObject(i)
-                SavedTheme(
-                    o.optString("name", "我的配色"),
-                    o.optInt("color", 0x6750A4),
-                    o.optString("mode", THEME_SYSTEM)
-                )
-            }
-        }.getOrDefault(emptyList())
+        return runCatching { decodeThemes(raw) }.getOrDefault(emptyList())
     }
 
     fun addSavedTheme(context: Context, theme: SavedTheme): Boolean {
         val list = savedThemes(context).toMutableList()
-        if (list.size >= MAX_SAVED_THEMES) return false
+
         list.add(theme)
         saveThemes(context, list)
         return true
@@ -473,24 +485,41 @@ object Prefs {
         }
     }
 
-    fun setSavedThemes(context: Context, list: List<SavedTheme>) = saveThemes(context, list.take(MAX_SAVED_THEMES))
+    fun setSavedThemes(context: Context, list: List<SavedTheme>) = saveThemes(context, list)
 
     private fun saveThemes(context: Context, list: List<SavedTheme>) {
-        val arr = JSONArray()
-        list.forEach { t ->
-            arr.put(JSONObject().apply {
-                put("name", t.name)
-                put("color", t.color)
-                put("mode", t.mode)
-            })
-        }
-        sp(context).edit().putString(KEY_SAVED_THEMES, arr.toString()).apply()
+        sp(context).edit().putString(KEY_SAVED_THEMES, encodeThemes(list)).apply()
     }
-
-    /** 空白处背景模糊强度（0..100，0 = 关闭） */
-    fun tapThrough(context: Context) = sp(context).getBoolean("tap_through", true)
-    fun setTapThrough(context: Context, enabled: Boolean) {
-        sp(context).edit().putBoolean("tap_through", enabled).apply()
+    fun radius(c: Context) = sp(c).getInt("radius",24).coerceIn(0,48)
+    fun inset(c: Context) = sp(c).getInt("inset",16).coerceIn(0,32)
+    fun drag(c: Context) = sp(c).getBoolean("drag",true)
+    fun layout(c: Context, radius: Int = radius(c), inset: Int = inset(c), drag: Boolean = drag(c)) {
+        sp(c).edit().putInt("radius",radius).putInt("inset",inset).putBoolean("drag",drag).apply()
+    }
+    fun launchMode(c: Context) = sp(c).getInt("open_mode",0)
+    fun showPin(c: Context) = sp(c).getBoolean("show_pin",true)
+    fun delayMs(c: Context) = sp(c).getInt("hide_delay",280).coerceIn(0,3000)
+    fun rememberFloat(c: Context, on: Boolean) = sp(c).edit().putBoolean("last_float",on).apply()
+    fun startsFloating(c: Context) = when(launchMode(c)) {
+        1 -> true
+        2 -> sp(c).getBoolean("last_float",false)
+        else -> false
+    }
+    fun interaction(c: Context, mode: Int = launchMode(c), pin: Boolean = showPin(c), delay: Int = delayMs(c)) {
+        sp(c).edit().putInt("open_mode",mode.coerceIn(0,2)).putBoolean("show_pin",pin)
+            .putInt("hide_delay",delay.coerceIn(0,3000)).apply()
+    }
+    fun reset(c: Context, group: String) {
+        val keys = when(group) {
+            "APPEARANCE" -> listOf("radius","inset",KEY_DIM_ALPHA,KEY_DIM_ALPHA_LEGACY,KEY_BLUR_LEVEL,KEY_CARD_ALPHA,KEY_CARD_ALPHA_LEGACY,KEY_CARD_COLOR,KEY_SLIDER_COLOR,KEY_ICON_COLOR,KEY_HIGHLIGHT_COLOR,KEY_SHOW_ICONS,KEY_SHOW_LABELS,KEY_SWAP_SLIDERS,KEY_TRACK_HEIGHT,KEY_ICON_SIZE,KEY_BOTTOM_GAP_AUTO,KEY_BOTTOM_GAP_PX)
+            "THEME" -> listOf(KEY_THEME_MODE,KEY_THEME_PRESET,KEY_THEME_CUSTOM)
+            "BEHAVIOR" -> listOf("drag",KEY_AUTO_HIDE,KEY_SLIDER_MODE,KEY_RELATIVE_SCALE,"open_mode","show_pin","hide_delay","last_float")
+            "ANIMATION" -> listOf(KEY_ANIM_MODE,KEY_HAPTIC_TAP,KEY_HAPTIC_DRAG)
+            "PERMISSIONS" -> listOf(KEY_AUTO_START)
+            "RANGE" -> listOf(KEY_SYSTEM_VOLUME_UI,KEY_VALUE_MODE,KEY_SHOW_PERCENT,KEY_BRIGHT_GAMMA,KEY_BRIGHT_MIN,KEY_BRIGHT_MAX) + sp(c).all.keys.filter { it.startsWith(KEY_VOL_MIN) || it.startsWith(KEY_VOL_MAX) }
+            else -> return
+        }
+        sp(c).edit().also { e -> keys.forEach { e.remove(it) } }.apply()
     }
     fun blurLevel(context: Context): Int = sp(context).getInt(KEY_BLUR_LEVEL, 0).coerceIn(0, 100)
 
